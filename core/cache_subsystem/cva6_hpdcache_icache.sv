@@ -303,6 +303,13 @@ module cva6_hpdcache_icache
   logic send_req;  // send a fetch request to the HPDcache
   logic reissue;  // the request sent is the outstanding one again (with its saved translation)
   logic accept_req;  // the outstanding fetch is complete (or killed): accept a new one
+  logic pending_valid_q;
+  logic [CVA6Cfg.VLEN-1:0] pending_vaddr_q;
+  logic [CVA6Cfg.DIIIDLEN-1:0] pending_dii_id_q;
+  logic [CVA6Cfg.VLEN-1:0] next_vaddr;
+  logic [CVA6Cfg.DIIIDLEN-1:0] next_dii_id;
+  logic fresh_req;
+  logic fresh_sent;
   hpdcache_req_offset_t req_offset;
 
   //  the translated address of the request in stage 1: from the translation, or saved when the
@@ -323,7 +330,7 @@ module cva6_hpdcache_icache
 
   //  request to the HPDcache: a fetch (virtually indexed), or the invalidation of the cache
   assign req_offset = hpdcache_req_offset_t'(
-      ((send_req && !reissue) ? dreq_i.vaddr : vaddr_q) >> CVA6Cfg.FETCH_ALIGN_BITS
+      ((send_req && !reissue) ? next_vaddr : vaddr_q) >> CVA6Cfg.FETCH_ALIGN_BITS
       << CVA6Cfg.FETCH_ALIGN_BITS);
 
   always_comb begin : hpd_req_comb
@@ -354,6 +361,29 @@ module cva6_hpdcache_icache
   assign areq_o.fetch_vaddr = (vaddr_q >> CVA6Cfg.FETCH_ALIGN_BITS) << CVA6Cfg.FETCH_ALIGN_BITS;
   assign areq_o.fetch_exception = '0;
 
+  // An empty slot can accept a frontend request independently of HPDcache ready.
+  // Pass it straight through when possible, or save it until the active fetch completes.
+  assign dreq_o.ready = !pending_valid_q && !(flush_q || flush_i || (en_i && !cache_en_q));
+  assign fresh_req = dreq_o.ready && dreq_i.req && !dreq_i.kill_s1;
+  assign fresh_sent = send_req && !reissue && hpd_req_ready[0];
+  assign next_vaddr = pending_valid_q ? pending_vaddr_q : dreq_i.vaddr;
+  assign next_dii_id = pending_valid_q ? pending_dii_id_q : dreq_i.dii_id;
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      pending_valid_q <= 1'b0;
+      pending_vaddr_q <= '0;
+      pending_dii_id_q <= '0;
+    end else if (fresh_req && !fresh_sent) begin
+      // A branch redirect can kill older fetches while offering its target.
+      pending_valid_q <= 1'b1;
+      pending_vaddr_q <= dreq_i.vaddr;
+      pending_dii_id_q <= dreq_i.dii_id;
+    end else if (dreq_i.kill_s2 || flush_i || fresh_sent) begin
+      pending_valid_q <= 1'b0;
+    end
+  end
+
   //  response to the frontend
   assign dreq_o.vaddr = vaddr_q;
   assign dreq_o.dii_id = dii_id_q;
@@ -372,7 +402,6 @@ module cva6_hpdcache_icache
     killed_d = killed_q;
     tid_d = tid_q;
 
-    dreq_o.ready = 1'b0;
     dreq_o.valid = 1'b0;
     dreq_o.ex = '0;
     areq_o.fetch_req = 1'b0;
@@ -532,18 +561,15 @@ module cva6_hpdcache_icache
 
     //  accept a new request, unless the cache has to be flushed (or invalidated to be enabled)
     if (accept_req && !(flush_d || (en_i && !cache_en_q))) begin
-      dreq_o.ready = hpd_req_ready[0];
-      if (dreq_i.req && !dreq_i.kill_s1) begin
-        send_req = 1'b1;
-      end
+      send_req = pending_valid_q ? !dreq_i.kill_s2 : fresh_req;
     end
 
     //  send a (new or reissued) fetch request
     if (send_req) begin
       hpd_req_valid[0] = 1'b1;
       if (!reissue) begin
-        vaddr_d = dreq_i.vaddr;
-        dii_id_d = dreq_i.dii_id;
+        vaddr_d = next_vaddr;
+        dii_id_d = next_dii_id;
       end
       tid_d = tid_q + 1;
       if (hpd_req_ready[0]) begin
