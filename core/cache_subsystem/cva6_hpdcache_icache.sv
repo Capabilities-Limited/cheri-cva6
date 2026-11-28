@@ -90,10 +90,7 @@ module cva6_hpdcache_icache
                                  CVA6Cfg.ICACHE_SET_ASSOC : 128 / WordWidth;
     userCfg.dataSetsPerRam = userCfg.sets;
     userCfg.dataRamByteEnable = 1'b1;
-    //  refills write one memory flit (or a fetch, if wider) per cycle in the data RAM. The
-    //  HPDcache buffers a whole cacheline before writing it, so each miss takes clWords /
-    //  accessWords cycles more than its memory burst: a wider access shortens misses, but makes
-    //  the data RAM cuts shallower (fewer sets * clWords / accessWords entries)
+    //  Refill writes a memory beat (or a fetch, if wider) at a time.
     userCfg.accessWords = ((CVA6Cfg.FETCH_WIDTH > CVA6Cfg.AxiDataWidth) ? CVA6Cfg.FETCH_WIDTH :
                                                                           CVA6Cfg.AxiDataWidth) /
                           WordWidth;
@@ -106,14 +103,16 @@ module cva6_hpdcache_icache
     userCfg.mshrUseRegbank = 1'b1;
     userCfg.cbufEntries = 2;
     userCfg.refillCoreRspFeedthrough = 1'b1;
-    //  one cacheline: the minimum, as refills are written once the whole cacheline is buffered
-    userCfg.refillFifoDepth = CVA6Cfg.ICACHE_LINE_WIDTH / CVA6Cfg.AxiDataWidth;
+    //  Buffer the two beats that can arrive while acquiring the RAM port.
+    userCfg.refillFifoDepth = userCfg.accessWords * WordWidth == CVA6Cfg.AxiDataWidth ?
+                              2 : CVA6Cfg.ICACHE_LINE_WIDTH / CVA6Cfg.AxiDataWidth;
     //  read-only: no write buffer nor flush
     userCfg.wbufDirEntries = 1;
     userCfg.wbufDataEntries = 1;
     userCfg.wbufWords = 1;
     userCfg.wbufTimecntWidth = 3;
-    userCfg.rtabEntries = 2;
+    //  The frontend has one live fetch. Keep a replay slot for requests blocked by a refill.
+    userCfg.rtabEntries = 1;
     userCfg.flushEntries = 1;
     userCfg.flushFifoDepth = 1;
     userCfg.memAddrWidth = CVA6Cfg.AxiAddrWidth;
@@ -177,6 +176,7 @@ module cva6_hpdcache_icache
 
   hpdcache #(
       .HPDcacheCfg          (HPDcacheCfg),
+      .UncachedLoadOnly     (1'b1),
       .wbuf_timecnt_t       (hpdcache_wbuf_timecnt_t),
       .hpdcache_tag_t       (hpdcache_tag_t),
       .hpdcache_data_word_t (hpdcache_data_word_t),
