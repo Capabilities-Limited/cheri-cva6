@@ -68,6 +68,9 @@ the CVA6 in the execute stage.
 
 Only the 3 mandatory interfaces from the CV-X-IF specification (issue, commit and result
 ) have been implemented.
+Extensions for coprocessors that access the memory, raise exceptions or use the
+floating-point state (e.g. vector units) are described in
+:ref:`cva6_cvx_interface_extensions`.
 Compressed interface, Memory Interface and Memory result interface are not yet
 implemented in the CVA6.
 
@@ -140,6 +143,10 @@ Here is *how* and *to what* CV-X-IF interfaces are connected to the CVA6.
         | raised as soon as no result transaction are written on the writeback bus.
 
 * Commit interface
+   - | Without ``CvxifExtEn``: valid signal of commit interface is connected
+     | to the valid signal of issue interface (see below). With ``CvxifExtEn``
+     | the instructions are committed once non-speculative and killed on a
+     | flush, see :ref:`cva6_cvx_interface_extensions`.
    - | Valid signal of commit interface is connected to the valid signal of
      | issue interface.
    - | Id signal of commit interface is connected to issue interface id signal

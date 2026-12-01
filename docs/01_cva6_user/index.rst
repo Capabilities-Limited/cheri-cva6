@@ -65,6 +65,7 @@ CVA6 User Manual
    Interfaces
    AXI Bus Interface <AXI_Interface>
    CV-X-IF Interface <CVX_Interface_Coprocessor>
+   CV-X-IF Extensions <CVX_Interface_Extensions>
    Core_Integration
 
    
