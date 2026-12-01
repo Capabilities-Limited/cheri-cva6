@@ -2617,18 +2617,6 @@ module csr_regfile
     // 4: The hart single stepped because step was set. (priority 1)
     // we are currently not in debug mode and could potentially enter
     if (CVA6Cfg.DebugEn && !debug_mode_q) begin
-      // Save debug registers regardless of whether we are entering debug mode
-      dcsr_d.prv = priv_lvl_o;
-      // save virtualization mode bit
-      dcsr_d.v   = (!CVA6Cfg.RVH) ? 1'b0 : v_q;
-      // save PC of next this instruction e.g.: the next one to be executed
-      if (CVA6Cfg.CheriPresent) begin
-        dpc_d  = pcc;
-        dddc_d = ddc_q;
-      end else begin
-        dpc_d = {{CVA6Cfg.XLEN - CVA6Cfg.VLEN{pc_i[CVA6Cfg.VLEN-1]}}, pc_i[CVA6Cfg.VLEN-1:0]};
-      end
-
       // trigger module fired
       if (CVA6Cfg.SDTRIG && debug_from_trigger) begin
         debug_mode_d = 1'b1;
@@ -2654,7 +2642,7 @@ module csr_regfile
           end
           default: ;
         endcase
-        dcsr_d.cause = ariane_pkg::CauseBreakpoint;
+        if (debug_mode_d) dcsr_d.cause = ariane_pkg::CauseBreakpoint;
       end
 
       // we've got a debug request
@@ -2679,6 +2667,17 @@ module csr_regfile
 
       // If we have entered debug mode for any of the above reasons
       if (debug_mode_d) begin
+        dcsr_d.prv = priv_lvl_o;
+        // save virtualization mode bit
+        dcsr_d.v   = (!CVA6Cfg.RVH) ? 1'b0 : v_q;
+        // save PC of next this instruction e.g.: the next one to be executed
+        if (CVA6Cfg.CheriPresent) begin
+          dpc_d  = pcc;
+          dddc_d = ddc_q;
+        end else begin
+          dpc_d = {{CVA6Cfg.XLEN - CVA6Cfg.VLEN{pc_i[CVA6Cfg.VLEN-1]}}, pc_i[CVA6Cfg.VLEN-1:0]};
+        end
+
         // redirect fetch
         set_debug_pc_o.valid = 1'b1;
         // Update DDC if we're actually entering debug mode.
