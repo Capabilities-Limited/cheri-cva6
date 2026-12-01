@@ -49,6 +49,7 @@ package cva6_config_pkg;
       XFVec: bit'(0),
       CvxifEn: bit'(1),
       CoproType: config_pkg::COPRO_EXAMPLE,
+      CvxifExtEn: bit'(0),
       RVZiCond: bit'(1),
       RVZiCbom: bit'(0),
       RVZicntr: bit'(0),

@@ -86,6 +86,7 @@ package build_config_pkg;
     cfg.XFVec = CVA6Cfg.XFVec;
     cfg.CvxifEn = CVA6Cfg.CvxifEn;
     cfg.CoproType = CVA6Cfg.CoproType;
+    cfg.CvxifExtEn = CVA6Cfg.CvxifEn && CVA6Cfg.CvxifExtEn;
     cfg.RVZiCond = CVA6Cfg.RVZiCond;
     cfg.RVZiCbom = CVA6Cfg.RVZiCbom;
     cfg.RVZicntr = CVA6Cfg.RVZicntr;

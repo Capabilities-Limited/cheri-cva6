@@ -183,6 +183,10 @@ package config_pkg;
     bit                          CvxifEn;
     // Coprocessor type
     copro_type_t                 CoproType;
+    // CV-X-IF extensions for memory-coupled coprocessors (e.g. vector units):
+    // non-speculative commit with kill, result exceptions, FP CSR state,
+    // memory ordering, address translation and cache invalidation ports
+    bit                          CvxifExtEn;
     // AXI address width
     int unsigned                 AxiAddrWidth;
     // AXI data width
@@ -335,6 +339,7 @@ package config_pkg;
     bit          XFVec;
     bit          CvxifEn;
     copro_type_t CoproType;
+    bit          CvxifExtEn;
     bit          RVZiCond;
     bit          RVZiCbom;
     bit          RVZicntr;

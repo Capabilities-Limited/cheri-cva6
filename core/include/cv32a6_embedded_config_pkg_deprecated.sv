@@ -101,6 +101,7 @@ package cva6_config_pkg;
       RVZCMT: bit'(0),
       CvxifEn: bit'(CVA6ConfigCvxifEn),
       CoproType: config_pkg::COPRO_NONE,
+      CvxifExtEn: bit'(0),
       RVZiCond: bit'(CVA6ConfigRVZiCond),
       RVZicntr: bit'(1),
       RVZifencei: bit'(1),

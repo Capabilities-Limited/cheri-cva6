@@ -228,6 +228,10 @@
      - ``copro_type_t``
      - Coprocessor type
 
+   * - ``CvxifExtEn``
+     - ``bit``
+     - CV-X-IF extensions for memory-coupled coprocessors (e.g. vector units): non-speculative commit with kill, result exceptions, FP CSR state, memory ordering, address translation and cache invalidation ports
+
    * - ``AxiAddrWidth``
      - ``int unsigned``
      - AXI address width
