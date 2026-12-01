@@ -145,7 +145,12 @@ module cvxif_example_coprocessor
     cvxif_resp_o.result.data   = result;
     cvxif_resp_o.result.rd     = rd;
     cvxif_resp_o.result.we     = we;
+    // No CV-X-IF extension features
+    cvxif_resp_o.result.exc     = 1'b0;
+    cvxif_resp_o.result.exccode = '0;
+    cvxif_resp_o.result.exctval = '0;
   end
+  assign cvxif_resp_o.ext = '0;
 
 
 

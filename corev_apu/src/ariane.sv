@@ -142,6 +142,7 @@ module ariane import ariane_pkg::*; #(
       assign cvxif_resp.compressed_ready = 1'b1;
       assign cvxif_resp.issue_ready = 1'b1;
       assign cvxif_resp.register_ready = 1'b1;
+      assign cvxif_resp.ext = '0;
       
     end
   end else begin: gen_no_cvxif

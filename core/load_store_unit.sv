@@ -166,6 +166,20 @@ module load_store_unit
     // PMP address - CSR_REGFILE
     input logic [avoid_neg(CVA6Cfg.NrPMPEntries-1):0][CVA6Cfg.PLEN-3:0] pmpaddr_i,
 
+    // CV-X-IF extension (CvxifExtEn): address translation for the coprocessor
+    // Translation request, held until the response - COPROCESSOR
+    input  logic                         x_xlate_req_i,
+    // Virtual address to translate - COPROCESSOR
+    input  logic      [CVA6Cfg.VLEN-1:0] x_xlate_vaddr_i,
+    // Check store permissions - COPROCESSOR
+    input  logic                         x_xlate_is_store_i,
+    // Translation response - COPROCESSOR
+    output logic                         x_xlate_valid_o,
+    // Physical address - COPROCESSOR
+    output logic      [CVA6Cfg.PLEN-1:0] x_xlate_paddr_o,
+    // Translation or PMP exception - COPROCESSOR
+    output exception_t                   x_xlate_exception_o,
+
     // RVFI information - RVFI
     output lsu_ctrl_t                    rvfi_lsu_ctrl_o,
     // RVFI information - RVFI
@@ -188,6 +202,7 @@ module load_store_unit
   // those are the signals which are always correct
   // e.g.: they keep the value in the stall case
   lsu_ctrl_t                        lsu_ctrl;
+  lsu_ctrl_t                        lsu_ctrl_byp;
 
   logic                             pop_st;
   logic                             pop_ld;
@@ -267,6 +282,83 @@ module load_store_unit
   // MMU e.g.: TLBs/PTW
   // -------------------
 
+  // ---------------------------------------------------------------
+  // CV-X-IF extension: the coprocessor shares the MMU and the PMP
+  // ---------------------------------------------------------------
+  // The MMU is handed over to a coprocessor translation request (from the
+  // next cycle) when no scalar access is presented to the load or store
+  // unit, and kept until
+  // the translation (including a page table walk) completes. In the
+  // meantime the scalar access waits in the bypass queue. The issue stage
+  // orders scalar loads and stores after offloaded memory instructions, so
+  // the load/store units are idle when a coprocessor translates.
+  logic                    mmu_req;
+  logic [CVA6Cfg.VLEN-1:0] mmu_req_vaddr;
+  logic [            31:0] mmu_req_tinst;
+  logic                    mmu_req_is_store;
+  logic                    mmu_req_hlvx_inst;
+  logic                    mmu_req_hs_ld_st_inst;
+  exception_t              mmu_misaligned_ex;
+  logic                    x_xlate_owner, x_xlate_owner_q;
+  logic                    units_dtlb_hit;
+  exception_t              units_mmu_exception, units_ld_ex_s1;
+  // Translated address and exception as seen by the load unit
+  logic [CVA6Cfg.PLEN-1:0] ld_paddr;
+  exception_t              ld_ex_s1;
+
+  if (CVA6Cfg.CvxifExtEn) begin : gen_x_xlate
+    // The ownership is registered: the response of the MMU never depends
+    // combinationally on the coprocessor request.
+    assign x_xlate_owner = x_xlate_owner_q;
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) x_xlate_owner_q <= 1'b0;
+      else if (x_xlate_owner_q) x_xlate_owner_q <= !translation_valid;
+      else x_xlate_owner_q <= x_xlate_req_i && !lsu_ctrl_byp.valid && !translation_req;
+    end
+    always_comb begin
+      lsu_ctrl = lsu_ctrl_byp;
+      if (x_xlate_owner) lsu_ctrl.valid = 1'b0;
+    end
+    assign x_xlate_valid_o     = x_xlate_owner && translation_valid;
+    assign x_xlate_paddr_o     = mmu_paddr;
+    assign x_xlate_exception_o = mmu_exception;
+  end else begin : gen_no_x_xlate
+    assign x_xlate_owner       = 1'b0;
+    assign x_xlate_owner_q     = 1'b0;
+    assign lsu_ctrl            = lsu_ctrl_byp;
+    assign x_xlate_valid_o     = 1'b0;
+    assign x_xlate_paddr_o     = '0;
+    assign x_xlate_exception_o = '0;
+  end
+
+  always_comb begin : mmu_req_mux
+    if (x_xlate_owner) begin
+      mmu_req               = x_xlate_req_i;
+      mmu_req_vaddr         = x_xlate_vaddr_i;
+      mmu_req_tinst         = '0;
+      mmu_req_is_store      = x_xlate_is_store_i;
+      mmu_req_hlvx_inst     = 1'b0;
+      mmu_req_hs_ld_st_inst = 1'b0;
+      mmu_misaligned_ex     = '0;
+    end else begin
+      mmu_req               = translation_req;
+      mmu_req_vaddr         = mmu_vaddr;
+      mmu_req_tinst         = mmu_tinst;
+      mmu_req_is_store      = mmu_is_store;
+      mmu_req_hlvx_inst     = mmu_hlvx_inst;
+      mmu_req_hs_ld_st_inst = mmu_hs_ld_st_inst;
+      mmu_misaligned_ex     = misaligned_exception;
+    end
+    // The load/store units do not see the coprocessor translations
+    units_dtlb_hit      = dtlb_hit && !x_xlate_owner;
+    units_mmu_exception = mmu_exception;
+    units_ld_ex_s1      = ld_ex_s1;
+    if (x_xlate_owner) begin
+      units_mmu_exception.valid = 1'b0;
+      units_ld_ex_s1.valid      = 1'b0;
+    end
+  end
+
   if (CVA6Cfg.MmuPresent) begin : gen_mmu
     localparam HYP_EXT = CVA6Cfg.RVH ? 1 : 0;
 
@@ -289,11 +381,11 @@ module load_store_unit
         .fetch_areq_i(fetch_areq_i),
         .fetch_arsp_o(pmp_fetch_arsp),
         // misaligned bypass
-        .misaligned_ex_i(misaligned_exception),
-        .lsu_req_i(translation_req),
-        .lsu_vaddr_i(mmu_vaddr),
-        .lsu_tinst_i(mmu_tinst),
-        .lsu_is_store_i(mmu_is_store),
+        .misaligned_ex_i(mmu_misaligned_ex),
+        .lsu_req_i(mmu_req),
+        .lsu_vaddr_i(mmu_req_vaddr),
+        .lsu_tinst_i(mmu_req_tinst),
+        .lsu_is_store_i(mmu_req_is_store),
         .csr_hs_ld_st_inst_o(csr_hs_ld_st_inst_o),
         .lsu_dtlb_hit_o(dtlb_hit),  // send in the same cycle as the request
         .lsu_dtlb_ppn_o(dtlb_ppn),  // send in the same cycle as the request
@@ -315,8 +407,8 @@ module load_store_unit
         .vmxr_i,
         .mbe_i           (mbe_i),
 
-        .hlvx_inst_i    (mmu_hlvx_inst),
-        .hs_ld_st_inst_i(mmu_hs_ld_st_inst),
+        .hlvx_inst_i    (mmu_req_hlvx_inst),
+        .hs_ld_st_inst_i(mmu_req_hs_ld_st_inst),
         .satp_ppn_i,
         .vsatp_ppn_i,
         .hgatp_ppn_i,
@@ -357,15 +449,15 @@ module load_store_unit
     assign dtlb_hit = 1'b1;
 
     //  The PMP checks the request in the cycle it is presented.
-    assign pmp_translation_valid = translation_req;
-    assign pmp_exception = misaligned_exception;
-    assign pmp_vaddr_q = mmu_vaddr;
-    assign pmp_is_store_q = mmu_is_store;
-    assign pmp_hlvx_inst_q = mmu_hlvx_inst;
+    assign pmp_translation_valid = mmu_req;
+    assign pmp_exception = mmu_misaligned_ex;
+    assign pmp_vaddr_q = mmu_req_vaddr;
+    assign pmp_is_store_q = mmu_req_is_store;
+    assign pmp_hlvx_inst_q = mmu_req_hlvx_inst;
     if (CVA6Cfg.VLEN > CVA6Cfg.PLEN) begin : gen_paddr_vlen_greater
-      assign lsu_paddr = mmu_vaddr[CVA6Cfg.PLEN-1:0];
+      assign lsu_paddr = mmu_req_vaddr[CVA6Cfg.PLEN-1:0];
     end else begin : gen_paddr_plen_greater
-      assign lsu_paddr = CVA6Cfg.PLEN'(mmu_vaddr);
+      assign lsu_paddr = CVA6Cfg.PLEN'(mmu_req_vaddr);
     end
     assign dtlb_ppn = lsu_paddr[CVA6Cfg.PLEN-1:12];
 
@@ -407,8 +499,6 @@ module load_store_unit
   // TwoPhaseReq. With an MMU the MMU provides them there. Without one the
   // translation and the PMP check happen in the request cycle, as for a store,
   // and their result is registered for the load.
-  logic [CVA6Cfg.PLEN-1:0] ld_paddr;
-  exception_t ld_ex_s1;
   if (CVA6Cfg.TwoPhaseReq && !CVA6Cfg.MmuPresent) begin : gen_ld_s1
     logic [CVA6Cfg.PLEN-1:0] ld_paddr_q;
     exception_t ld_ex_q;
@@ -467,8 +557,8 @@ module load_store_unit
       .hs_ld_st_inst_o      (st_hs_ld_st_inst),
       .hlvx_inst_o          (st_hlvx_inst),
       .paddr_i              (mmu_paddr),
-      .ex_i                 (mmu_exception),
-      .dtlb_hit_i           (dtlb_hit),
+      .ex_i                 (units_mmu_exception),
+      .dtlb_hit_i           (units_dtlb_hit),
       // Load Unit
       .page_offset_i        (page_offset),
       .page_offset_matches_o(page_offset_matches),
@@ -511,8 +601,8 @@ module load_store_unit
       .hs_ld_st_inst_o      (ld_hs_ld_st_inst),
       .hlvx_inst_o          (ld_hlvx_inst),
       .paddr_i              (ld_paddr),
-      .ex_i                 (ld_ex_s1),
-      .dtlb_hit_i           (dtlb_hit),
+      .ex_i                 (units_ld_ex_s1),
+      .dtlb_hit_i           (units_dtlb_hit),
       .dtlb_ppn_i           (dtlb_ppn),
       // to store unit
       .page_offset_o        (page_offset),
@@ -829,7 +919,7 @@ module load_store_unit
       .pop_ld_i       (pop_ld),
       .pop_st_i       (pop_st),
 
-      .lsu_ctrl_o(lsu_ctrl),
+      .lsu_ctrl_o(lsu_ctrl_byp),
       .ready_o   (lsu_ready_o)
   );
 

@@ -262,6 +262,18 @@ module ex_stage
     input logic [avoid_neg(CVA6Cfg.NrPMPEntries-1):0][CVA6Cfg.PLEN-3:0] pmpaddr_i,
     // Information dedicated to RVFI - RVFI
     output lsu_ctrl_t rvfi_lsu_ctrl_o,
+    // CV-X-IF extension: coprocessor address translation request - COPROCESSOR
+    input logic x_xlate_req_i,
+    // CV-X-IF extension: virtual address to translate - COPROCESSOR
+    input logic [CVA6Cfg.VLEN-1:0] x_xlate_vaddr_i,
+    // CV-X-IF extension: check store permissions - COPROCESSOR
+    input logic x_xlate_is_store_i,
+    // CV-X-IF extension: translation response - COPROCESSOR
+    output logic x_xlate_valid_o,
+    // CV-X-IF extension: physical address - COPROCESSOR
+    output logic [CVA6Cfg.PLEN-1:0] x_xlate_paddr_o,
+    // CV-X-IF extension: translation exception - COPROCESSOR
+    output exception_t x_xlate_exception_o,
     // Information dedicated to RVFI - RVFI
     output [CVA6Cfg.PLEN-1:0] rvfi_mem_paddr_o,
     // Original instruction AES bits
@@ -628,6 +640,12 @@ module ex_stage
       .tinst_i                (lsu_tinst),
       .pmpcfg_i,
       .pmpaddr_i,
+      .x_xlate_req_i,
+      .x_xlate_vaddr_i,
+      .x_xlate_is_store_i,
+      .x_xlate_valid_o,
+      .x_xlate_paddr_o,
+      .x_xlate_exception_o,
       .rvfi_lsu_ctrl_o,
       .rvfi_mem_paddr_o,
       //Trigger module command signals

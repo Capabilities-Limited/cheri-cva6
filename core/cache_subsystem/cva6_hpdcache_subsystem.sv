@@ -125,6 +125,12 @@ module cva6_hpdcache_subsystem
     // Write buffer status to know if not non idempotent - EX_STAGE
     output logic wbuffer_not_ni_o,
 
+    // CV-X-IF extension (CvxifExtEn): invalidation of the lines written by a
+    // coprocessor - COPROCESSOR
+    input  logic                    x_inval_valid_i,
+    input  logic [CVA6Cfg.PLEN-1:0] x_inval_addr_i,
+    output logic                    x_inval_ready_o,
+
     //  Hardware memory prefetcher configuration
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     input  logic [NrHwPrefetchers-1:0]       hwpf_base_set_i,
@@ -306,7 +312,9 @@ module cva6_hpdcache_subsystem
   //    .
   //    .
   //    NumPorts: Hardware Memory Prefetcher (hwpf)
-  localparam int HPDCACHE_NREQUESTERS = 3 + (CVA6Cfg.MmuPresent ? 1 : 0) + (CVA6Cfg.RVZCMT ? 1 : 0);
+  //    NumPorts+1: CV-X-IF coprocessor invalidations (CvxifExtEn)
+  localparam int HPDCACHE_NREQUESTERS = 3 + (CVA6Cfg.MmuPresent ? 1 : 0) + (CVA6Cfg.RVZCMT ? 1 : 0) +
+                                        (CVA6Cfg.CvxifExtEn ? 1 : 0);
   localparam int NUM_SNOOP_PORTS = 2;
 
   localparam int MMU_PTW_INDEX = 0;
@@ -314,6 +322,7 @@ module cva6_hpdcache_subsystem
   localparam int LOAD_INDEX = (CVA6Cfg.RVZCMT ? ZCMT_INDEX + 1 : ZCMT_INDEX);
   localparam int STORE_AMO_INDEX = LOAD_INDEX + 1;
   localparam int HWPF_INDEX = STORE_AMO_INDEX + 1;
+  localparam int CVXIF_INVAL_INDEX = HWPF_INDEX + 1;
 
   function automatic hpdcache_pkg::hpdcache_user_cfg_t hpdcacheSetConfig();
     hpdcache_pkg::hpdcache_user_cfg_t userCfg = '0;
@@ -430,6 +439,7 @@ module cva6_hpdcache_subsystem
       .LOAD_INDEX          (LOAD_INDEX),
       .STORE_AMO_INDEX     (STORE_AMO_INDEX),
       .HWPF_INDEX          (HWPF_INDEX),
+      .CVXIF_INVAL_INDEX   (CVXIF_INVAL_INDEX),
 
       .NrHwPrefetchers        (NrHwPrefetchers),
       .hpdcache_mem_addr_t    (hpdcache_mem_addr_t),
@@ -477,6 +487,10 @@ module cva6_hpdcache_subsystem
       .ypb_zcmt_rsp_o(ypb_zcmt_rsp_o),
       .wbuffer_empty_o(wbuffer_empty_o),
       .wbuffer_not_ni_o(wbuffer_not_ni_o),
+
+      .x_inval_valid_i(x_inval_valid_i),
+      .x_inval_addr_i (x_inval_addr_i),
+      .x_inval_ready_o(x_inval_ready_o),
       .hwpf_base_set_i(hwpf_base_set_i),
       .hwpf_base_i(hwpf_base_i),
       .hwpf_base_o(hwpf_base_o),

@@ -433,6 +433,11 @@ module cva6_pipeline
   logic no_st_pending_ex;
   logic no_st_pending_commit;
   logic dirty_v_state;
+  // CV-X-IF extension (CvxifExtEn)
+  logic x_ld_pending, x_st_pending;
+  logic x_xlate_valid;
+  logic [CVA6Cfg.PLEN-1:0] x_xlate_paddr;
+  exception_t x_xlate_exception;
   logic shared_tlb_flush_busy_ex;
   logic amo_valid_commit;
   // --------------
@@ -731,6 +736,19 @@ CVA6Cfg.NrCommitPorts
       cvxif_req.commit_valid     = x_commit_valid;
       cvxif_req.commit           = x_commit;
       cvxif_req.result_ready     = x_result_ready;
+      // CV-X-IF extension
+      cvxif_req.ext              = '0;
+      if (CVA6Cfg.CvxifExtEn) begin
+        cvxif_req.ext.frm              = frm_csr_id_issue_ex;
+        cvxif_req.ext.fs               = fs;
+        cvxif_req.ext.vs               = vs;
+        cvxif_req.ext.st_pending       = !(no_st_pending_ex && dcache_wbuffer_empty_i);
+        cvxif_req.ext.xlate_resp_valid = x_xlate_valid;
+        cvxif_req.ext.xlate_paddr      = x_xlate_paddr;
+        cvxif_req.ext.xlate_exc        = x_xlate_exception.valid;
+        cvxif_req.ext.xlate_exccode    = x_xlate_exception.cause[5:0];
+        // inval_ready is driven by the cache subsystem (cva6.sv)
+      end
     end
     assign trans_id_ex_id[X_WB] = x_trans_id_ex_id;
     assign wbdata_ex_id[X_WB]   = x_result_ex_id;
@@ -822,6 +840,8 @@ CVA6Cfg.NrCommitPorts
       .x_commit_valid_o        (x_commit_valid),
       .x_commit_o              (x_commit),
       .x_transaction_rejected_o(x_transaction_rejected),
+      .x_ld_pending_i          (x_ld_pending),
+      .x_st_pending_i          (x_st_pending),
       // Commit
       .trans_id_i              (trans_id_ex_id),
       .resolved_branch_i       (resolved_branch),
@@ -1006,6 +1026,12 @@ CVA6Cfg.NrCommitPorts
       .pmpcfg_i                     (pmpcfg),
       .pmpaddr_i                    (pmpaddr),
       //RVFI
+      .x_xlate_req_i                (CVA6Cfg.CvxifExtEn && cvxif_resp_i.ext.xlate_req_valid),
+      .x_xlate_vaddr_i              (cvxif_resp_i.ext.xlate_vaddr),
+      .x_xlate_is_store_i           (cvxif_resp_i.ext.xlate_is_store),
+      .x_xlate_valid_o              (x_xlate_valid),
+      .x_xlate_paddr_o              (x_xlate_paddr),
+      .x_xlate_exception_o          (x_xlate_exception),
       .rvfi_lsu_ctrl_o              (rvfi_lsu_ctrl),
       .rvfi_mem_paddr_o             (rvfi_mem_paddr),
       //Trigger module
@@ -1028,7 +1054,12 @@ CVA6Cfg.NrCommitPorts
 
   // we have to make sure that the whole write buffer path is empty before
   // used e.g. for fence instructions.
-  assign no_st_pending_commit = no_st_pending_ex & dcache_wbuffer_empty_i;
+  // Fences (and the other instructions waiting for the stores) also wait for
+  // the memory accesses of committed offloaded instructions.
+  assign x_ld_pending = CVA6Cfg.CvxifExtEn && cvxif_resp_i.ext.ld_pending;
+  assign x_st_pending = CVA6Cfg.CvxifExtEn && cvxif_resp_i.ext.st_pending;
+  assign no_st_pending_commit = no_st_pending_ex & dcache_wbuffer_empty_i &
+                                ~x_ld_pending & ~x_st_pending;
 
   commit_stage #(
       .CVA6Cfg(CVA6Cfg),
@@ -1122,6 +1153,8 @@ CVA6Cfg.NrCommitPorts
       .dirty_fp_state_i                   (dirty_fp_state),
       .csr_write_fflags_i                 (csr_write_fflags_commit_cs),
       .dirty_v_state_i                    (dirty_v_state),
+      .x_fflags_valid_i                   (CVA6Cfg.CvxifExtEn && cvxif_resp_i.ext.fflags_valid),
+      .x_fflags_i                         (cvxif_resp_i.ext.fflags),
       .pc_i                               (pc_commit),
       .csr_exception_o                    (csr_exception_csr_commit),
       .epc_o                              (epc_commit_pcgen),

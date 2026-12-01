@@ -60,6 +60,10 @@ module csr_regfile
     input logic csr_write_fflags_i,
     // Mark the vector state as dirty (RVV) - COMMIT_STAGE
     input logic dirty_v_state_i,
+    // Accrue floating-point exception flags raised by a CV-X-IF coprocessor (CvxifExtEn) - EX_STAGE
+    input logic x_fflags_valid_i,
+    // Floating-point exception flags raised by a CV-X-IF coprocessor (CvxifExtEn) - EX_STAGE
+    input logic [4:0] x_fflags_i,
     // PC of instruction accessing the CSR - COMMIT_STAGE
     input logic [CVA6Cfg.VLEN-1:0] pc_i,
     // attempts to access a CSR without appropriate privilege - COMMIT_STAGE
@@ -2145,7 +2149,8 @@ CVA6Cfg.NrCommitPorts
       vsstatus_d.uxl = riscv::XLEN_64;
     end
     // mark the floating point extension register as dirty
-    if (CVA6Cfg.FpPresent && (dirty_fp_state_csr || dirty_fp_state_i)) begin
+    if (CVA6Cfg.FpPresent && (dirty_fp_state_csr || dirty_fp_state_i ||
+                              (CVA6Cfg.CvxifExtEn && x_fflags_valid_i && |x_fflags_i))) begin
       mstatus_d.fs = riscv::Dirty;
       if (CVA6Cfg.RVH) begin
         if (v_q) begin
@@ -2175,6 +2180,10 @@ CVA6Cfg.NrCommitPorts
     // write the floating point status register
     if (CVA6Cfg.FpPresent && csr_write_fflags_i) begin
       fcsr_d.fflags = csr_wdata_i[4:0] | fcsr_q.fflags;
+    end
+    // accrue the floating point exception flags raised by a coprocessor
+    if (CVA6Cfg.FpPresent && CVA6Cfg.CvxifExtEn && x_fflags_valid_i) begin
+      fcsr_d.fflags = fcsr_d.fflags | x_fflags_i;
     end
 
     // ---------------------

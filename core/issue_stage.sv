@@ -127,6 +127,10 @@ module issue_stage
     output x_commit_t x_commit_o,
     // CVXIF Transaction rejected -> instruction is illegal - EX_STAGE
     output logic x_transaction_rejected_o,
+    // CVXIF extension: committed offloaded instructions still read memory - EX_STAGE
+    input logic x_ld_pending_i,
+    // CVXIF extension: committed offloaded instructions still write memory - EX_STAGE
+    input logic x_st_pending_i,
     // Transaction ID - EX_STAGE
     input logic [CVA6Cfg.NrWbPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] trans_id_i,
     // Result from branch unit - EX_STAGE
@@ -300,6 +304,11 @@ module issue_stage
       .x_transaction_rejected_o(x_transaction_rejected_o),
       .x_issue_writeback_o     (x_issue_writeback_iro_sb),
       .x_id_o                  (x_id_iro_sb),
+      .x_flush_sb_i            (flush_i),
+      .x_commit_head_trans_id_i(commit_instr_o[0].trans_id),
+      .x_commit_head_is_cvxif_i(commit_instr_o[0].fu == CVXIF && !commit_drop_o[0]),
+      .x_ld_pending_i          (x_ld_pending_i),
+      .x_st_pending_i          (x_st_pending_i),
       .waddr_i,
       .wdata_i,
       .we_gpr_i,

@@ -35,6 +35,7 @@ module cva6_hpdcache_wrapper
     parameter int LOAD_INDEX,
     parameter int STORE_AMO_INDEX,
     parameter int HWPF_INDEX,
+    parameter int CVXIF_INVAL_INDEX = 0,
     parameter int NrHwPrefetchers = 4,
 
     parameter type hpdcache_mem_addr_t = logic,
@@ -114,6 +115,11 @@ module cva6_hpdcache_wrapper
     // Write buffer status to know if empty - EX_STAGE
     output logic wbuffer_empty_o,
     output logic wbuffer_not_ni_o,
+
+    // CV-X-IF extension (CvxifExtEn): coprocessor invalidations - COPROCESSOR
+    input  logic                    x_inval_valid_i,
+    input  logic [CVA6Cfg.PLEN-1:0] x_inval_addr_i,
+    output logic                    x_inval_ready_o,
 
     //  Hardware memory prefetcher configuration
     input  logic [NrHwPrefetchers-1:0]       hwpf_base_set_i,
@@ -392,6 +398,34 @@ module cva6_hpdcache_wrapper
       .hpdcache_rsp_valid_i(dcache_rsp_valid[STORE_AMO_INDEX]),
       .hpdcache_rsp_i      (dcache_rsp[STORE_AMO_INDEX])
   );
+
+  //  CV-X-IF extension: invalidation of the lines written by a coprocessor
+  if (CVA6Cfg.CvxifExtEn) begin : gen_cvxif_inval
+    cva6_hpdcache_cvxif_inval #(
+        .CVA6Cfg           (CVA6Cfg),
+        .hpdcache_req_t    (hpdcache_req_t),
+        .hpdcache_rsp_t    (hpdcache_rsp_t),
+        .hpdcache_tag_t    (hpdcache_tag_t),
+        .hpdcache_req_sid_t(hpdcache_req_sid_t)
+    ) i_cvxif_inval (
+        .clk_i,
+        .rst_ni,
+        .inval_valid_i       (x_inval_valid_i),
+        .inval_addr_i        (x_inval_addr_i),
+        .inval_ready_o       (x_inval_ready_o),
+        .hpdcache_req_sid_i  (hpdcache_req_sid_t'(CVXIF_INVAL_INDEX)),
+        .hpdcache_req_valid_o(dcache_req_valid[CVXIF_INVAL_INDEX]),
+        .hpdcache_req_ready_i(dcache_req_ready[CVXIF_INVAL_INDEX]),
+        .hpdcache_req_o      (dcache_req[CVXIF_INVAL_INDEX]),
+        .hpdcache_req_abort_o(dcache_req_abort[CVXIF_INVAL_INDEX]),
+        .hpdcache_req_tag_o  (dcache_req_tag[CVXIF_INVAL_INDEX]),
+        .hpdcache_req_pma_o  (dcache_req_pma[CVXIF_INVAL_INDEX]),
+        .hpdcache_rsp_valid_i(dcache_rsp_valid[CVXIF_INVAL_INDEX]),
+        .hpdcache_rsp_i      (dcache_rsp[CVXIF_INVAL_INDEX])
+    );
+  end else begin : gen_no_cvxif_inval
+    assign x_inval_ready_o = 1'b0;
+  end
 
   //  Snoop load port
   assign snoop_valid[0] = dcache_req_valid[LOAD_INDEX] & dcache_req_ready[LOAD_INDEX],

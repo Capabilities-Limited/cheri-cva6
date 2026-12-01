@@ -205,10 +205,21 @@ module cva6
   // coprocessor on the CV-X-IF.
   `CVA6_CFG_CHECK(rvv_cvxif, !CVA6Cfg.RVV || CVA6Cfg.CvxifEn,
                   "The vector extension (RVV) needs a CV-X-IF coprocessor (CvxifEn)")
+  // A coprocessor using the CV-X-IF extensions accesses the memory directly:
+  // the stores of the core must reach the memory (write-through data cache),
+  // the core invalidates the lines the coprocessor writes.
+  `CVA6_CFG_CHECK(cvxif_ext_wt,
+                  !CVA6Cfg.CvxifExtEn || CVA6Cfg.MemSubsystem == config_pkg::MEM_OBI ||
+                  CVA6Cfg.CacheWritePolicy == config_pkg::CACHE_WT,
+                  "The CV-X-IF extensions (CvxifExtEn) need a write-through data cache")
 
   // -------------------
   // Pipeline
   // -------------------
+
+  // CV-X-IF request from the pipeline, completed by the cache subsystem
+  cvxif_req_t cvxif_req_pipeline;
+  logic x_inval_ready;
 
   cva6_pipeline #(
       // CVA6 config
@@ -257,7 +268,7 @@ module cva6
       .time_irq_i(time_irq_i),
       .debug_req_i(debug_req_i),
       .rvfi_probes_o(rvfi_probes_o),
-      .cvxif_req_o(cvxif_req_o),
+      .cvxif_req_o(cvxif_req_pipeline),
       .cvxif_resp_i(cvxif_resp_i),
 
       // FROM/TO ICACHE SUBSYSTEM
@@ -301,7 +312,16 @@ module cva6
   );
 
 
+  // CV-X-IF extension: the data cache acknowledges the invalidations of the
+  // lines written by the coprocessor.
+  always_comb begin
+    cvxif_req_o = cvxif_req_pipeline;
+    cvxif_req_o.ext.inval_ready = CVA6Cfg.CvxifExtEn && x_inval_ready;
+  end
+
   if (CVA6Cfg.MemSubsystem == config_pkg::MEM_OBI) begin : gen_obi_adapter
+    // No data cache to invalidate
+    assign x_inval_ready = 1'b1;
 
     // -------------------
     // OBI Adapter
@@ -434,6 +454,12 @@ module cva6
 
         .wbuffer_empty_o (wbuffer_empty),
         .wbuffer_not_ni_o(wbuffer_not_ni),
+
+        // FROM/TO COPROCESSOR (CV-X-IF extension)
+
+        .x_inval_valid_i(CVA6Cfg.CvxifExtEn && cvxif_resp_i.ext.inval_valid),
+        .x_inval_addr_i (cvxif_resp_i.ext.inval_addr),
+        .x_inval_ready_o(x_inval_ready),
 
         // FROM/TO HW PREFETCHER
 

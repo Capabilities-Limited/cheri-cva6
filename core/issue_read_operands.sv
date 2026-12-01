@@ -119,6 +119,15 @@ module issue_read_operands
     output logic x_transaction_rejected_o,
     output logic x_issue_writeback_o,
     output logic [CVA6Cfg.TRANS_ID_BITS-1:0] x_id_o,
+    // CV-X-IF extension (CvxifExtEn)
+    // Flush of the issued instructions - CONTROLLER
+    input logic x_flush_sb_i,
+    // Instruction at the head of the scoreboard - SCOREBOARD
+    input logic [CVA6Cfg.TRANS_ID_BITS-1:0] x_commit_head_trans_id_i,
+    input logic x_commit_head_is_cvxif_i,
+    // Committed offloaded instructions still access memory - COPROCESSOR
+    input logic x_ld_pending_i,
+    input logic x_st_pending_i,
     // Destination register in the register file - COMMIT_STAGE
     input logic [CVA6Cfg.NrCommitPorts-1:0][4:0] waddr_i,
     // Value to write to register file - COMMIT_STAGE
@@ -236,6 +245,7 @@ module issue_read_operands
   logic x_transaction_rejected, x_transaction_rejected_n;
   logic [OPERANDS_PER_INSTR-1:0] rs_valid;
   logic [OPERANDS_PER_INSTR-1:0][CVA6Cfg.XLEN-1:0] rs;
+  logic x_stall_load, x_stall_store;
 
   cvxif_issue_register_commit_if_driver #(
       .CVA6Cfg       (CVA6Cfg),
@@ -261,7 +271,14 @@ module issue_read_operands
       .x_off_instr_i   (orig_instr_i[0]),
       .x_trans_id_i    (issue_instr_i[0].trans_id),
       .register_i      (rs),
-      .rs_valid_i      (rs_valid)
+      .rs_valid_i      (rs_valid),
+      .flush_sb_i            (x_flush_sb_i),
+      .commit_head_trans_id_i(x_commit_head_trans_id_i),
+      .commit_head_is_cvxif_i(x_commit_head_is_cvxif_i),
+      .x_ld_pending_i        (x_ld_pending_i),
+      .x_st_pending_i        (x_st_pending_i),
+      .stall_load_o          (x_stall_load),
+      .stall_store_o         (x_stall_store)
   );
   if (OPERANDS_PER_INSTR == 3) begin
     assign rs_valid = {~stall_rs3[0], ~stall_rs2[0], ~stall_rs1[0]};
@@ -361,6 +378,13 @@ module issue_read_operands
       fus_busy[0].store = 1'b1;
     end
 
+    // CV-X-IF extension: scalar loads and stores are ordered after the
+    // offloaded instructions that access memory.
+    if (CVA6Cfg.CvxifExtEn) begin
+      if (x_stall_load) fus_busy[0].load = 1'b1;
+      if (x_stall_store) fus_busy[0].store = 1'b1;
+    end
+
     if (CVA6Cfg.SuperscalarEn) begin
 
       if (fpu_early_valid_i) begin
@@ -426,7 +450,14 @@ module issue_read_operands
             fus_busy[1].fpu_vec = 1'b1;
           end
         end
-        CVXIF: ;
+        CVXIF: begin
+          // The memory ordering of an offloaded instruction is only known
+          // once it is issued.
+          if (CVA6Cfg.CvxifExtEn) begin
+            fus_busy[1].load  = 1'b1;
+            fus_busy[1].store = 1'b1;
+          end
+        end
         default: ;
       endcase
     end

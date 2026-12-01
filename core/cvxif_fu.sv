@@ -59,15 +59,21 @@ module cvxif_fu
   assign x_valid_o = x_illegal_i || result_valid_i;
   assign x_result_o = result_i.data;
   assign x_trans_id_o = x_illegal_i ? x_trans_id_i : result_i.id;
-  assign x_we_o = result_i.we;
+  // CV-X-IF extension: a result can carry a synchronous exception, in which
+  // case the destination register is not written.
+  logic x_result_exc;
+  assign x_result_exc = CVA6Cfg.CvxifExtEn && !x_illegal_i && result_valid_i && result_i.exc;
+  assign x_we_o = result_i.we && !x_result_exc;
   assign x_rd_o = result_i.rd;
 
   // Handling of illegal instruction exception
   always_comb begin
-    x_exception_o.valid = x_illegal_i;
-    x_exception_o.cause = x_illegal_i ? riscv::ILLEGAL_INSTR : '0;
+    x_exception_o.valid = x_illegal_i || x_result_exc;
+    x_exception_o.cause = x_illegal_i ? riscv::ILLEGAL_INSTR :
+                          x_result_exc ? CVA6Cfg.XLEN'(result_i.exccode) : '0;
     //  TODO Optimization : Set exception in IRO.
-    x_exception_o.tval = CVA6Cfg.TvalEn ? CVA6Cfg.XLEN'(x_off_instr_i) : '0;
+    x_exception_o.tval = !CVA6Cfg.TvalEn ? '0 :
+                         x_result_exc ? result_i.exctval : CVA6Cfg.XLEN'(x_off_instr_i);
     // Hypervisor exception fields
     x_exception_o.tval2 = {CVA6Cfg.GPLEN{1'b0}};
     x_exception_o.tinst = '0;
