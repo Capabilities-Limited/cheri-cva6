@@ -432,6 +432,7 @@ module cva6_pipeline
   logic [CVA6Cfg.TRANS_ID_BITS-1:0] lsu_commit_trans_id;
   logic no_st_pending_ex;
   logic no_st_pending_commit;
+  logic dirty_v_state;
   logic shared_tlb_flush_busy_ex;
   logic amo_valid_commit;
   // --------------
@@ -459,6 +460,7 @@ module cva6_pipeline
   logic [4:0] fflags_csr_commit;
   riscv::xs_t fs;
   riscv::xs_t vfs;
+  riscv::xs_t vs;
   logic [2:0] frm_csr_id_issue_ex;
   logic [6:0] fprec_csr_ex;
   logic enable_translation_csr_ex;
@@ -656,6 +658,7 @@ CVA6Cfg.NrCommitPorts
       .v_i                 (v),
       .fs_i                (fs),
       .vfs_i               (vfs),
+      .vs_i                (vs),
       .frm_i               (frm_csr_id_issue_ex),
       .irq_i               (irq_i),
       .irq_ctrl_i          (irq_ctrl_csr_id),
@@ -1039,6 +1042,7 @@ CVA6Cfg.NrCommitPorts
       .flush_dcache_i(dcache_flush_o),
       .exception_o(ex_commit),
       .dirty_fp_state_o(dirty_fp_state),
+      .dirty_v_state_o(dirty_v_state),
       .single_step_i(single_step_csr_commit),
       .commit_instr_i(commit_instr_id_commit),
       .commit_drop_i(commit_drop_id_commit),
@@ -1117,6 +1121,7 @@ CVA6Cfg.NrCommitPorts
       .csr_rdata_o                        (csr_rdata_csr_commit),
       .dirty_fp_state_i                   (dirty_fp_state),
       .csr_write_fflags_i                 (csr_write_fflags_commit_cs),
+      .dirty_v_state_i                    (dirty_v_state),
       .pc_i                               (pc_commit),
       .csr_exception_o                    (csr_exception_csr_commit),
       .epc_o                              (epc_commit_pcgen),
@@ -1127,6 +1132,7 @@ CVA6Cfg.NrCommitPorts
       .v_o                                (v),
       .fs_o                               (fs),
       .vfs_o                              (vfs),
+      .vs_o                               (vs),
       .fflags_o                           (fflags_csr_commit),
       .frm_o                              (frm_csr_id_issue_ex),
       .fprec_o                            (fprec_csr_ex),

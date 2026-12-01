@@ -66,6 +66,8 @@ module id_stage #(
     input riscv::xs_t fs_i,
     // Floating point extension virtual status - CSR_REGFILE
     input riscv::xs_t vfs_i,
+    // Vector extension status (RVV) - CSR_REGFILE
+    input riscv::xs_t vs_i,
     // Floating point dynamic rounding mode - CSR_REGFILE
     input logic [2:0] frm_i,
     // Level sensitive (async) interrupts - SUBSYSTEM
@@ -382,6 +384,7 @@ module id_stage #(
         .debug_mode_i              (debug_mode_i),
         .fs_i,
         .vfs_i,
+        .vs_i,
         .frm_i,
         .tvm_i,
         .tw_i,

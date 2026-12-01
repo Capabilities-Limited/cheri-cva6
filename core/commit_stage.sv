@@ -35,6 +35,8 @@ module commit_stage
     output exception_t exception_o,
     // Mark the F state as dirty - CSR_REGFILE
     output logic dirty_fp_state_o,
+    // Mark the vector state as dirty (RVV) - CSR_REGFILE
+    output logic dirty_v_state_o,
     // TO_BE_COMPLETED - CSR_REGFILE
     input logic single_step_i,
     // Trigger module
@@ -128,6 +130,15 @@ CVA6Cfg.NrCommitPorts
       dirty_fp_state_o |= commit_ack_o[i] & ((commit_instr_i[i].fu inside {FPU, FPU_VEC} & CVA6Cfg.FpPresent & ariane_pkg::fd_changes_rd_state(
           commit_instr_i[i].op)) ||
           (CVA6Cfg.FpPresent && ariane_pkg::is_rd_fpr(commit_instr_i[i].op)));
+    end
+  end
+
+  // Dirty the vector state when committing an instruction executed by the
+  // vector coprocessor (RVV)
+  always_comb begin : dirty_v_state
+    dirty_v_state_o = 1'b0;
+    for (int i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
+      dirty_v_state_o |= CVA6Cfg.RVV && commit_ack_o[i] && (commit_instr_i[i].fu == CVXIF);
     end
   end
 

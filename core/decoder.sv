@@ -70,6 +70,8 @@ module decoder
     input riscv::xs_t fs_i,
     // Virtual floating point extension status - CSR_REGFILE
     input riscv::xs_t vfs_i,
+    // Vector extension status (RVV) - CSR_REGFILE
+    input riscv::xs_t vs_i,
     // Floating-point dynamic rounding mode - CSR_REGFILE
     input logic [2:0] frm_i,
     // Trap virtual memory - CSR_REGFILE
@@ -112,6 +114,12 @@ module decoder
   logic ebreak;
   // this instruction needs floating-point rounding-mode verification
   logic check_fprm;
+  // RVV: this is a vector instruction, executed by the CV-X-IF coprocessor
+  logic rvv_instr;
+  // RVV: the vector instruction is illegal in the current context (VS or FS off)
+  logic rvv_illegal;
+  // RVV: the vector instruction reads f[rs1] / writes f[rd]
+  logic rvv_frs1, rvv_frd;
   riscv::instruction_t instr;
   assign instr = riscv::instruction_t'(instruction_i);
   // transformed instruction
@@ -1728,13 +1736,64 @@ module decoder
         default: illegal_instr = 1'b1;
       endcase
     end
+    // ----------------------------------------------------------------------
+    // RVV: the V extension is implemented by a CV-X-IF coprocessor. The core
+    // still owns the scalar register files and the CSRs, so it classifies the
+    // standard V encodings: vector CSR accesses are offloaded instead of being
+    // executed by the CSR unit, the scalar operand of OPFVF instructions is
+    // read from the FP register file and the result of VWFUNARY0 (vfmv.f.s)
+    // is written to it, and vector instructions are illegal when mstatus.VS
+    // (and mstatus.FS for the floating-point ones) is Off.
+    // ----------------------------------------------------------------------
+    rvv_instr   = 1'b0;
+    rvv_illegal = 1'b0;
+    rvv_frs1    = 1'b0;
+    rvv_frd     = 1'b0;
+    if (CVA6Cfg.RVV && CVA6Cfg.CvxifEn && !ex_i.valid && !is_illegal_i) begin
+      unique case (instr.rtype.opcode)
+        riscv::OpcodeVec: begin
+          rvv_instr = 1'b1;
+          unique case (instr.rtype.funct3)
+            3'b001: rvv_frd = (instruction_i[31:26] == 6'b010000);  // OPFVV: VWFUNARY0
+            3'b101: rvv_frs1 = 1'b1;  // OPFVF
+            default: ;
+          endcase
+        end
+        // Vector loads and stores use the widths not used by scalar FP
+        riscv::OpcodeLoadFp, riscv::OpcodeStoreFp:
+        rvv_instr = instr.rtype.funct3 inside {3'b000, 3'b101, 3'b110, 3'b111};
+        // Accesses to the vector CSRs
+        riscv::OpcodeSystem:
+        rvv_instr = !(instr.itype.funct3 inside {3'b000, 3'b100}) &&
+                    (instr.itype.imm inside {riscv::CSR_VSTART, riscv::CSR_VXSAT, riscv::CSR_VXRM,
+                                             riscv::CSR_VCSR, riscv::CSR_VL, riscv::CSR_VTYPE,
+                                             riscv::CSR_VLENB});
+        default: ;
+      endcase
+      if (rvv_instr) begin
+        // Executed by the coprocessor: discard the scalar decoding
+        illegal_instr = 1'b1;
+        instruction_o.use_zimm = 1'b0;
+        instruction_o.use_pc = 1'b0;
+        is_control_flow_instr_o = 1'b0;
+        ecall = 1'b0;
+        ebreak = 1'b0;
+        check_fprm = 1'b0;
+        // ... unless the vector (or FP) state is off
+        rvv_illegal = (vs_i == riscv::Off) ||
+                      ((rvv_frs1 || rvv_frd || instr.rtype.funct3 inside {3'b001, 3'b101}) &&
+                       instr.rtype.opcode == riscv::OpcodeVec && fs_i == riscv::Off);
+      end
+    end
+
     if (CVA6Cfg.CvxifEn) begin
-      if (~ex_i.valid && (is_illegal_i || illegal_instr)) begin
+      if (~ex_i.valid && (is_illegal_i || illegal_instr) && !rvv_illegal) begin
         instruction_o.fu = CVXIF;
         instruction_o.rs1 = instr.r4type.rs1;
         instruction_o.rs2 = instr.r4type.rs2;
         instruction_o.rd = instr.r4type.rd;
-        instruction_o.op = ariane_pkg::OFFLOAD;
+        instruction_o.op = rvv_frs1 ? ariane_pkg::OFFLOAD_FRS1 :
+                           rvv_frd  ? ariane_pkg::OFFLOAD_FRD  : ariane_pkg::OFFLOAD;
         imm_select             = instr.rtype.opcode == riscv::OpcodeMadd ||
                                  instr.rtype.opcode == riscv::OpcodeMsub ||
                                  instr.rtype.opcode == riscv::OpcodeNmadd ||
@@ -1880,7 +1939,7 @@ module decoder
       // check here if we decoded an invalid instruction or if the compressed decoder already decoded
       // a invalid instruction
       if (illegal_instr || is_illegal_i) begin
-        if (!CVA6Cfg.CvxifEn) instruction_o.ex.valid = 1'b1;
+        if (!CVA6Cfg.CvxifEn || rvv_illegal) instruction_o.ex.valid = 1'b1;
         // we decoded an illegal exception here
         instruction_o.ex.cause = riscv::ILLEGAL_INSTR;
       end else if (CVA6Cfg.RVH && virtual_illegal_instr) begin

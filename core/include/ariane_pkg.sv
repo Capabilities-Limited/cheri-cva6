@@ -428,6 +428,10 @@ package ariane_pkg;
     VFCPKCD_D,
     // Offload Instructions to be directed into cv_x_if
     OFFLOAD,
+    // Offloaded instruction reading its first operand from the FP register file (RVV OPFVF)
+    OFFLOAD_FRS1,
+    // Offloaded instruction writing its result to the FP register file (RVV vfmv.f.s)
+    OFFLOAD_FRD,
     // Or-Combine and REV8
     ORCB,
     REV8,
@@ -554,8 +558,9 @@ package ariane_pkg;
       FMV_F2X,  // FPR-GPR Moves
       FCMP,  // Comparisons
       FCLASS,  // Classifications
-      [VFMIN : VFCPKCD_D]:
-      return 1'b1;  // Additional Vectorial FP ops
+      [VFMIN : VFCPKCD_D],  // Additional Vectorial FP ops
+      OFFLOAD_FRS1:  // Offloaded instruction with a scalar FP operand
+      return 1'b1;
       default: return 1'b0;  // all other ops
     endcase
   endfunction
@@ -600,8 +605,9 @@ package ariane_pkg;
       FSGNJ,  // Sign Injections
       FMV_X2F,  // GPR-FPR Moves
       [VFMIN : VFSGNJX],  // Vectorial MIN/MAX and SGNJ
-      [VFCPKAB_S : VFCPKCD_D]:
-      return 1'b1;  // Vectorial FP cast and pack ops
+      [VFCPKAB_S : VFCPKCD_D],  // Vectorial FP cast and pack ops
+      OFFLOAD_FRD:  // Offloaded instruction with a scalar FP result
+      return 1'b1;
       default: return 1'b0;  // all other ops
     endcase
   endfunction

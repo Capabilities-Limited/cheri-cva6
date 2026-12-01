@@ -58,6 +58,8 @@ module csr_regfile
     input logic dirty_fp_state_i,
     // Write fflags register e.g.: we are retiring a floating point instruction - COMMIT_STAGE
     input logic csr_write_fflags_i,
+    // Mark the vector state as dirty (RVV) - COMMIT_STAGE
+    input logic dirty_v_state_i,
     // PC of instruction accessing the CSR - COMMIT_STAGE
     input logic [CVA6Cfg.VLEN-1:0] pc_i,
     // attempts to access a CSR without appropriate privilege - COMMIT_STAGE
@@ -78,6 +80,8 @@ module csr_regfile
     output riscv::xs_t fs_o,
     // Floating point extension virtual status - ID_STAGE
     output riscv::xs_t vfs_o,
+    // Vector extension status (RVV) - ID_STAGE
+    output riscv::xs_t vs_o,
     // Floating-Point Occurred Exceptions - COMMIT_STAGE
     output logic [4:0] fflags_o,
     // Floating-Point Dynamic Rounding Mode - EX_STAGE
@@ -456,6 +460,7 @@ CVA6Cfg.NrCommitPorts
   ) : csr_addr;
   assign fs_o = mstatus_q.fs;
   assign vfs_o = (CVA6Cfg.RVH) ? vsstatus_q.fs : riscv::Off;
+  assign vs_o = (CVA6Cfg.RVV) ? mstatus_q.vs : riscv::Off;
   // ----------------
   // CSR Read logic
   // ----------------
@@ -2148,9 +2153,14 @@ CVA6Cfg.NrCommitPorts
         end
       end
     end
+    // mark the vector extension register as dirty
+    if (CVA6Cfg.RVV && dirty_v_state_i) begin
+      mstatus_d.vs = riscv::Dirty;
+    end
     // hardwired extension registers
-    if (CVA6Cfg.RVS || CVA6Cfg.RVF) begin
-      mstatus_d.sd = (mstatus_d.xs == riscv::Dirty) | (mstatus_d.fs == riscv::Dirty);
+    if (CVA6Cfg.RVS || CVA6Cfg.RVF || CVA6Cfg.RVV) begin
+      mstatus_d.sd = (mstatus_d.xs == riscv::Dirty) | (mstatus_d.fs == riscv::Dirty) |
+                     (CVA6Cfg.RVV && (mstatus_d.vs == riscv::Dirty));
     end else begin
       mstatus_d.sd = riscv::Off;
     end
