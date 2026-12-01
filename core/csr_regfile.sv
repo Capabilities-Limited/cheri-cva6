@@ -2625,24 +2625,29 @@ module csr_regfile
 
       // caused by a breakpoint
       if (ex_i.valid && ex_i.cause == riscv::BREAKPOINT) begin
+        automatic logic do_ebreak;
+        do_ebreak = 1'b0;
         // check that we actually want to enter debug depending on the privilege level we are currently in
         unique case (priv_lvl_o)
           riscv::PRIV_LVL_M: begin
-            debug_mode_d = dcsr_q.ebreakm;
+            do_ebreak = dcsr_q.ebreakm;
           end
           riscv::PRIV_LVL_S: begin
             if (CVA6Cfg.RVS) begin
-              debug_mode_d = (CVA6Cfg.RVH && v_q) ? dcsr_q.ebreakvs : dcsr_q.ebreaks;
+              do_ebreak = (CVA6Cfg.RVH && v_q) ? dcsr_q.ebreakvs : dcsr_q.ebreaks;
             end
           end
           riscv::PRIV_LVL_U: begin
             if (CVA6Cfg.RVU) begin
-              debug_mode_d = (CVA6Cfg.RVH && v_q) ? dcsr_q.ebreakvu : dcsr_q.ebreaku;
+              do_ebreak = (CVA6Cfg.RVH && v_q) ? dcsr_q.ebreakvu : dcsr_q.ebreaku;
             end
           end
           default: ;
         endcase
-        if (debug_mode_d) dcsr_d.cause = ariane_pkg::CauseBreakpoint;
+        if (do_ebreak) begin
+          debug_mode_d = 1'b1;
+          dcsr_d.cause = ariane_pkg::CauseBreakpoint;
+        end
       end
 
       // we've got a debug request
