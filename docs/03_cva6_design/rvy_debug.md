@@ -64,8 +64,7 @@ CHERI memory access checks are also disabled. :warning: This behaviour is unnece
 
 `dpc` is implemented in [csr_regfile.sv][csr-regfile].
 It is initialised to a root capability. :warning: Though unobservable, this is unnecessary, and should be changed to a null capability.
-However, its value is not observable until debug mode is entered, and is continuously updated to match the PCC when outside debug mode, meaning on debug entry it is set to the PCC of the breaking instruction.
-:warning: This behaviour is subject to change, preferring setting it only on entering debug mode as its value is visible via RVFI.
+On debug entry it is set to the PCC of the breaking instruction.
 On `DRET`, `dpc` is unsealed and installed as the new PCC.
 
 ### `dscratch{0,1}`
@@ -90,8 +89,7 @@ See the [Debug mode entry](#debug-mode-entry) section.
 `dddc` is implemented in [csr_regfile.sv][csr-regfile].
 It is a YLEN-new debug-only CSR.
 It is reset to the null capability.
-Its value is not observable until debug mode is entered, and is continuously updated to match the `ddc` when outside debug mode, meaning on debug entry it is set to the `ddc` of the breaking instruction.
-:warning: This behaviour is subject to change, preferring setting it only on entering debug mode as its value is visible via RVFI.
+On debug entry it is set to the `ddc` of the breaking instruction.
 On `DRET`, `dddc` is restored into `ddc`.
 
 ## `DRET`
