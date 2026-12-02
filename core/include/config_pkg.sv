@@ -313,6 +313,8 @@ package config_pkg;
     int unsigned AxiUserWidth;
     int unsigned MEM_TID_WIDTH;
     int unsigned NrLoadBufEntries;
+    // Number of outstanding fetches of the frontend
+    int unsigned NrFetchBufEntries;
     bit          RVF;
     bit          RVD;
     bit          XF16;
@@ -416,6 +418,8 @@ package config_pkg;
     int unsigned ICACHE_USER_LINE_WIDTH;
     cache_type_t DCacheType;
     int unsigned DcacheIdWidth;
+    // Transaction ID width of the YPB interfaces between the pipeline and the caches
+    int unsigned IdWidth;
     int unsigned DCACHE_SET_ASSOC;
     int unsigned DCACHE_SET_ASSOC_WIDTH;
     int unsigned DCACHE_INDEX_WIDTH;

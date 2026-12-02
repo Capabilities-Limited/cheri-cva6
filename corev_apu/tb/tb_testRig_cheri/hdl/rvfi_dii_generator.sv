@@ -25,20 +25,24 @@ import "DPI-C" function int test_dii_start();
 
 module rvfi_dii_generator
   import ariane_pkg::*;
-  import wt_cache_pkg::*;
 #(
     parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
-    parameter type icache_dreq_t = logic,
-    parameter type icache_drsp_t = logic,
-    parameter type exception_t = logic
+    parameter type ypb_fetch_req_t = logic,
+    parameter type ypb_fetch_rsp_t = logic
 ) (
     input logic clk_i,
     input logic rst_ni,
-    // data requests
-    input  icache_dreq_t dreq_i,
-    output icache_drsp_t dreq_o
+    //  fetch requests of the frontend (in place of the I$): each request is granted, and responded
+    //  in the next cycle
+    input  ypb_fetch_req_t ypb_fetch_req_i,
+    output ypb_fetch_rsp_t ypb_fetch_rsp_o,
+    //  the fetch is redirected: the response of this cycle is dropped by the frontend, and the
+    //  instruction stream restarts at the DII ID of the next request
+    input  logic                        dii_fetch_kill_i,
+    input  logic [CVA6Cfg.DIIIDLEN-1:0] dii_fetch_id_i,
+    //  DII ID of the first instruction of the response
+    output logic [CVA6Cfg.DIIIDLEN-1:0] dii_fetch_rsp_id_o
 );
-    // Instruction to inject once the test is done to keep the pipeline flowing
     localparam [31:0] end_of_test_instr = 32'h13;
     logic [CVA6Cfg.FETCH_ALIGN_BITS:0] fetch_offset_q, fetch_offset_d;
     logic [CVA6Cfg.FETCH_WIDTH*2-1:0] fetch_buff_q, fetch_buff_d;
@@ -60,11 +64,9 @@ module rvfi_dii_generator
         fetch_buff_d = fetch_buff_q;
         found_last_id_d = found_last_id_q;
         test_last_id_d = test_last_id_q;
-        if (busy && !dreq_i.kill_s2) begin
-            // Assume the pipeline consumed the full buffer
+        if (busy && !dii_fetch_kill_i) begin
             fetch_offset_d = {1'b0, fetch_offset_d[CVA6Cfg.FETCH_ALIGN_BITS-1:0]};
             fetch_buff_d = fetch_buff_d >> CVA6Cfg.FETCH_WIDTH;
-            // Shift the rest of the buffer into the requested slot
             fetch_offset_d = fetch_offset_d + vaddr_buff[CVA6Cfg.FETCH_ALIGN_BITS-1:0];
             fetch_buff_d = fetch_buff_d << {vaddr_buff[CVA6Cfg.FETCH_ALIGN_BITS-1:0], 3'b0};
             while (~fetch_offset_d[CVA6Cfg.FETCH_ALIGN_BITS] & (~fetch_offset_d[CVA6Cfg.FETCH_ALIGN_BITS-1:0] != 0)) begin
@@ -74,24 +76,20 @@ module rvfi_dii_generator
                     found_last_id_d = 1'b1;
                     test_last_id_d = dii_id_d;
                 end
-                // It seems the call to get_dii_insn can happen even if we're past the end
-                // Make sure the argument is always legal so we don't hang if it gets called spuriously
                 instr = past_end ? end_of_test_instr : get_dii_insn(past_end ? test_last_id_d : dii_id_d);
                 instr_bytes = instr[1:0] == 2'b11 ? 3'd4 : 3'd2;
                 fetch_buff_d = fetch_buff_d | (instr << ({fetch_offset_d, 3'b0}));
                 fetch_offset_d = fetch_offset_d + instr_bytes;
                 if (!past_end) dii_id_d = dii_id_d + 1;
             end
-            dreq_o.valid = 1'b1;
-        end else begin
-            dreq_o.valid = 1'b0;
         end
-        dreq_o.ex = '0;
-        dreq_o.vaddr = vaddr_buff;
-        dreq_o.data = fetch_buff_d;
-        dreq_o.user = '0;
-        dreq_o.ready = !dreq_i.kill_s1 && !dreq_i.kill_s2 && dreq_i.req;
-        dreq_o.dii_id = dii_id_q;
+        ypb_fetch_rsp_o = '0;
+        ypb_fetch_rsp_o.vgnt = 1'b1;
+        ypb_fetch_rsp_o.pgnt = 1'b1;
+        //  a response frees the fetch buffer entry of the frontend, even when it is dropped
+        ypb_fetch_rsp_o.rvalid = busy;
+        ypb_fetch_rsp_o.rdata = fetch_buff_d[CVA6Cfg.FETCH_WIDTH-1:0];
+        dii_fetch_rsp_id_o = dii_id_q;
     end
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -101,30 +99,30 @@ module rvfi_dii_generator
             fetch_offset_q <= '0;
             flushing <= '0;
             busy <= '0;
+            vaddr_buff <= '0;
             found_last_id_q <= '0;
             test_last_id_q <= '0;
         end else begin
             found_last_id_q <= found_last_id_d;
             test_last_id_q <= test_last_id_d;
-            if (dreq_i.kill_s1 || dreq_i.kill_s2) begin
+            if (dii_fetch_kill_i) begin
                 fetch_buff_q <= '0;
                 fetch_offset_q <= '0;
-                flushing <= 1;
-                busy <= '0;
             end else begin
                 dii_id_q <= dii_id_d;
                 fetch_buff_q <= fetch_buff_d;
                 fetch_offset_q <= fetch_offset_d;
-                if (dreq_i.req) begin
-                    busy <= 1;
-                    vaddr_buff <= dreq_i.vaddr;
-                    if (flushing) begin
-                        dii_id_q <= dreq_i.dii_id;
-                    end
-                    flushing <= 0;
-                end else begin
-                    busy <= 0;
+            end
+            busy <= ypb_fetch_req_i.preq;
+            if (ypb_fetch_req_i.preq) begin
+                vaddr_buff <= ypb_fetch_req_i.vaddr;
+                //  first request after a redirection: restart the instruction stream
+                if (flushing || dii_fetch_kill_i) begin
+                    dii_id_q <= dii_fetch_id_i;
                 end
+                flushing <= 1'b0;
+            end else if (dii_fetch_kill_i) begin
+                flushing <= 1'b1;
             end
         end
     end

@@ -16,6 +16,7 @@
 
 `include "rvfi_types.svh"
 `include "cvxif_types.svh"
+`include "ypb_types.svh"
 
 module cva6
   import ariane_pkg::*;
@@ -82,6 +83,10 @@ module cva6
       logic [CVA6Cfg.DIIIDLEN-1:0]         dii_id;  // First DII ID in the returned data
       exception_t                          ex;      // we've encountered an exception
     },
+
+    // Fetch requests/responses between the frontend and the I$ (YPB protocol)
+    localparam type ypb_fetch_req_t = `YPB_REQ_T(CVA6Cfg, CVA6Cfg.FETCH_WIDTH),
+    localparam type ypb_fetch_rsp_t = `YPB_RSP_T(CVA6Cfg, CVA6Cfg.FETCH_WIDTH),
 
     // IF/ID Stage
     // store the decompressed instruction
@@ -696,12 +701,20 @@ module cva6
   logic flush_acc;
   debug_redirect_t set_debug_pc;
 
-  icache_areq_t icache_areq_ex_cache;
-  icache_arsp_t icache_areq_cache_ex;
-  icache_arsp_t icache_areq_cache_ex_real;
-  icache_dreq_t icache_dreq_if_cache;
-  icache_drsp_t icache_dreq_cache_if;
-  icache_drsp_t icache_dreq_cache_if_real;
+  // fetch address translation request (FRONTEND -> MMU) and response (MMU -> FRONTEND)
+  icache_arsp_t fetch_areq_if_ex;
+  icache_arsp_t fetch_areq_to_ex;
+  icache_areq_t fetch_arsp_ex_if;
+  icache_areq_t fetch_arsp_from_ex;
+  // fetches (FRONTEND -> I$)
+  ypb_fetch_req_t ypb_fetch_req_if_cache;
+  ypb_fetch_req_t ypb_fetch_req_to_cache;
+  ypb_fetch_rsp_t ypb_fetch_rsp_cache_if;
+  ypb_fetch_rsp_t ypb_fetch_rsp_cache_if_real;
+  // RVFI-DII instruction stream (FRONTEND <-> DII generator)
+  logic dii_fetch_kill;
+  logic [CVA6Cfg.DIIIDLEN-1:0] dii_fetch_id;
+  logic [CVA6Cfg.DIIIDLEN-1:0] dii_fetch_rsp_id;
 
   amo_req_t amo_req;
   amo_resp_t amo_resp;
@@ -737,8 +750,10 @@ module cva6
       .CVA6Cfg(CVA6Cfg),
       .bp_resolve_t(bp_resolve_t),
       .fetch_entry_t(fetch_entry_t),
-      .icache_dreq_t(icache_dreq_t),
-      .icache_drsp_t(icache_drsp_t),
+      .fetch_areq_t(icache_arsp_t),
+      .fetch_arsp_t(icache_areq_t),
+      .ypb_fetch_req_t(ypb_fetch_req_t),
+      .ypb_fetch_rsp_t(ypb_fetch_rsp_t),
       .debug_redirect_t(debug_redirect_t)
   ) i_frontend (
       .clk_i,
@@ -759,8 +774,13 @@ module cva6
       .trap_vector_base_i(trap_vector_base_commit_pcgen[CVA6Cfg.VLEN-1:0]),
       .set_debug_pc_i(set_debug_pc),
       .debug_mode_i(debug_mode),
-      .icache_dreq_o(icache_dreq_if_cache),
-      .icache_dreq_i(icache_dreq_cache_if),
+      .areq_o(fetch_areq_if_ex),
+      .arsp_i(fetch_arsp_ex_if),
+      .ypb_fetch_req_o(ypb_fetch_req_if_cache),
+      .ypb_fetch_rsp_i(ypb_fetch_rsp_cache_if),
+      .dii_fetch_kill_o(dii_fetch_kill),
+      .dii_fetch_id_o(dii_fetch_id),
+      .dii_fetch_rsp_id_i(dii_fetch_rsp_id),
       .fetch_entry_o(fetch_entry_if_id),
       .fetch_entry_valid_o(fetch_valid_if_id),
       .fetch_entry_ready_i(fetch_ready_id_if)
@@ -1176,8 +1196,8 @@ module cva6
       .vmid_i                  (vmid_csr_ex),                    // from CSR
       .cap_yrg_i               (cap_yrg_ex),
       .cap_yrge_i              (cap_yrge_ex),
-      .icache_areq_i           (icache_areq_cache_ex),
-      .icache_areq_o           (icache_areq_ex_cache),
+      .icache_areq_i           (fetch_areq_to_ex),
+      .icache_areq_o           (fetch_arsp_from_ex),
       // DCACHE interfaces
       .dcache_req_ports_i      (dcache_req_ports_cache_ex),
       .dcache_req_ports_o      (dcache_req_ports_ex_cache),
@@ -1370,7 +1390,7 @@ module cva6
         .bp_resolve_t(bp_resolve_t),
         .exception_t(exception_t),
         .scoreboard_entry_t(scoreboard_entry_t),
-        .icache_dreq_t(icache_dreq_t),
+        .ypb_fetch_req_t(ypb_fetch_req_t),
         .dcache_req_i_t(dcache_req_i_t),
         .dcache_req_o_t(dcache_req_o_t),
         .NumPorts(NumPorts)
@@ -1397,7 +1417,7 @@ module cva6
         .eret_i             (eret),
         .resolved_branch_i  (resolved_branch),
         .branch_exceptions_i(flu_exception_ex_id),
-        .l1_icache_access_i (icache_dreq_if_cache),
+        .ypb_fetch_req_i    (ypb_fetch_req_if_cache),
         .l1_dcache_access_i (dcache_req_ports_ex_cache),
         .miss_vld_bits_i    (miss_vld_bits),
         .i_tlb_flush_i      (flush_tlb_ctrl_ex),
@@ -1500,10 +1520,8 @@ module cva6
     // this is a cache subsystem that is compatible with OpenPiton
     wt_cache_subsystem #(
         .CVA6Cfg   (CVA6Cfg),
-        .icache_areq_t(icache_areq_t),
-        .icache_arsp_t(icache_arsp_t),
-        .icache_dreq_t(icache_dreq_t),
-        .icache_drsp_t(icache_drsp_t),
+        .ypb_fetch_req_t(ypb_fetch_req_t),
+        .ypb_fetch_rsp_t(ypb_fetch_rsp_t),
         .icache_req_t(icache_req_t),
         .icache_rtrn_t(icache_rtrn_t),
         .dcache_req_i_t(dcache_req_i_t),
@@ -1520,10 +1538,8 @@ module cva6
         .icache_en_i       (icache_en_csr),
         .icache_flush_i    (icache_flush_ctrl_cache),
         .icache_miss_o     (icache_miss_cache_perf_real),
-        .icache_areq_i     (icache_areq_ex_cache),
-        .icache_areq_o     (icache_areq_cache_ex_real),
-        .icache_dreq_i     (icache_dreq_if_cache),
-        .icache_dreq_o     (icache_dreq_cache_if_real),
+        .ypb_fetch_req_i   (ypb_fetch_req_to_cache),
+        .ypb_fetch_rsp_o   (ypb_fetch_rsp_cache_if_real),
         // D$
         .dcache_enable_i   (dcache_en_csr),
         .dcache_flush_i    (dcache_flush_ctrl_cache),
@@ -1559,10 +1575,8 @@ module cva6
   begin : gen_cache_hpd
     cva6_hpdcache_subsystem #(
         .CVA6Cfg   (CVA6Cfg),
-        .icache_areq_t(icache_areq_t),
-        .icache_arsp_t(icache_arsp_t),
-        .icache_dreq_t(icache_dreq_t),
-        .icache_drsp_t(icache_drsp_t),
+        .ypb_fetch_req_t(ypb_fetch_req_t),
+        .ypb_fetch_rsp_t(ypb_fetch_rsp_t),
         .icache_req_t(icache_req_t),
         .icache_rtrn_t(icache_rtrn_t),
         .dcache_req_i_t(dcache_req_i_t),
@@ -1582,10 +1596,8 @@ module cva6
         .icache_en_i   (icache_en_csr),
         .icache_flush_i(icache_flush_ctrl_cache),
         .icache_miss_o (icache_miss_cache_perf_real),
-        .icache_areq_i (icache_areq_ex_cache),
-        .icache_areq_o (icache_areq_cache_ex_real),
-        .icache_dreq_i (icache_dreq_if_cache),
-        .icache_dreq_o (icache_dreq_cache_if_real),
+        .ypb_fetch_req_i(ypb_fetch_req_to_cache),
+        .ypb_fetch_rsp_o(ypb_fetch_rsp_cache_if_real),
 
         .dcache_enable_i      (dcache_en_csr),
         .dcache_flush_i       (dcache_flush_ctrl_cache),
@@ -1630,10 +1642,8 @@ module cva6
         // not as important since this cache subsystem is about to be
         // deprecated
         .CVA6Cfg       (CVA6Cfg),
-        .icache_areq_t (icache_areq_t),
-        .icache_arsp_t (icache_arsp_t),
-        .icache_dreq_t (icache_dreq_t),
-        .icache_drsp_t (icache_drsp_t),
+        .ypb_fetch_req_t(ypb_fetch_req_t),
+        .ypb_fetch_rsp_t(ypb_fetch_rsp_t),
         .icache_req_t  (icache_req_t),
         .icache_rtrn_t (icache_rtrn_t),
         .dcache_req_i_t(dcache_req_i_t),
@@ -1654,10 +1664,8 @@ module cva6
         .icache_en_i       (icache_en_csr),
         .icache_flush_i    (icache_flush_ctrl_cache),
         .icache_miss_o     (icache_miss_cache_perf_real),
-        .icache_areq_i     (icache_areq_ex_cache),
-        .icache_areq_o     (icache_areq_cache_ex_real),
-        .icache_dreq_i     (icache_dreq_if_cache),
-        .icache_dreq_o     (icache_dreq_cache_if_real),
+        .ypb_fetch_req_i   (ypb_fetch_req_to_cache),
+        .ypb_fetch_rsp_o   (ypb_fetch_rsp_cache_if_real),
         // D$
         .dcache_enable_i   (dcache_en_csr),
         .dcache_flush_i    (dcache_flush_ctrl_cache),
@@ -1686,23 +1694,36 @@ module cva6
   end
 
   if (CVA6Cfg.RVFI_DII) begin
+    //  The instructions are injected by the DII generator instead of fetched: the fetch addresses
+    //  are not translated, and the I$ is idle
     rvfi_dii_generator #(
         .CVA6Cfg(CVA6Cfg),
-        .icache_dreq_t(icache_dreq_t),
-        .icache_drsp_t(icache_drsp_t),
-        .exception_t(exception_t)
+        .ypb_fetch_req_t(ypb_fetch_req_t),
+        .ypb_fetch_rsp_t(ypb_fetch_rsp_t)
     ) i_cva6_rvfi_dii_generator (
         .clk_i (clk_i),
         .rst_ni(rst_ni),
-        .dreq_i(icache_dreq_if_cache),
-        .dreq_o(icache_dreq_cache_if)
+        .ypb_fetch_req_i(ypb_fetch_req_if_cache),
+        .ypb_fetch_rsp_o(ypb_fetch_rsp_cache_if),
+        .dii_fetch_kill_i(dii_fetch_kill),
+        .dii_fetch_id_i(dii_fetch_id),
+        .dii_fetch_rsp_id_o(dii_fetch_rsp_id)
     );
     assign icache_miss_cache_perf = '0;
-    assign icache_areq_cache_ex   = '0;
+    assign ypb_fetch_req_to_cache = '0;
+    assign fetch_areq_to_ex = '0;
+    always_comb begin
+      fetch_arsp_ex_if = '0;
+      fetch_arsp_ex_if.fetch_valid = fetch_areq_if_ex.fetch_req;
+      fetch_arsp_ex_if.fetch_paddr = CVA6Cfg.PLEN'(fetch_areq_if_ex.fetch_vaddr);
+    end
   end else begin
-    assign icache_dreq_cache_if   = icache_dreq_cache_if_real;
+    assign ypb_fetch_rsp_cache_if = ypb_fetch_rsp_cache_if_real;
     assign icache_miss_cache_perf = icache_miss_cache_perf_real;
-    assign icache_areq_cache_ex   = icache_areq_cache_ex_real;
+    assign ypb_fetch_req_to_cache = ypb_fetch_req_if_cache;
+    assign fetch_areq_to_ex = fetch_areq_if_ex;
+    assign fetch_arsp_ex_if = fetch_arsp_from_ex;
+    assign dii_fetch_rsp_id = '0;
   end
 
   // ----------------

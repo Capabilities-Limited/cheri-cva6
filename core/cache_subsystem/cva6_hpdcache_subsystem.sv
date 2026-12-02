@@ -17,10 +17,8 @@ module cva6_hpdcache_subsystem
 //  {{{
 #(
     parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
-    parameter type icache_areq_t = logic,
-    parameter type icache_arsp_t = logic,
-    parameter type icache_dreq_t = logic,
-    parameter type icache_drsp_t = logic,
+    parameter type ypb_fetch_req_t = logic,
+    parameter type ypb_fetch_rsp_t = logic,
     parameter type icache_req_t = logic,
     parameter type icache_rtrn_t = logic,
     parameter type dcache_req_i_t = logic,
@@ -63,14 +61,10 @@ module cva6_hpdcache_subsystem
     input logic icache_flush_i,
     // instruction cache miss - PERF_COUNTERS
     output logic icache_miss_o,
-    // Input address translation request - EX_STAGE
-    input icache_areq_t icache_areq_i,
-    // Output address translation request - EX_STAGE
-    output icache_arsp_t icache_areq_o,
-    // Input data translation request - FRONTEND
-    input icache_dreq_t icache_dreq_i,
-    // Output data translation request - FRONTEND
-    output icache_drsp_t icache_dreq_o,
+    // Fetch Request channel - FRONTEND
+    input ypb_fetch_req_t ypb_fetch_req_i,
+    // Fetch Response channel - FRONTEND
+    output ypb_fetch_rsp_t ypb_fetch_rsp_o,
     //   }}}
 
     //  D$
@@ -174,7 +168,6 @@ module cva6_hpdcache_subsystem
     userCfg.victimSel = hpdcache_pkg::HPDCACHE_VICTIM_RANDOM;
     userCfg.dataWaysPerRamWord = __minu(CVA6Cfg.DCACHE_SET_ASSOC, 128 / userCfg.wordWidth);
     userCfg.dataSetsPerRam = CVA6Cfg.DCACHE_NUM_WORDS;
-    userCfg.dataRamByteEnable = 1'b1;
     userCfg.accessWords = __maxu(CVA6Cfg.AxiDataWidth / userCfg.wordWidth, userCfg.reqWords);
     userCfg.mshrSets = CVA6Cfg.NrLoadBufEntries < 16 ? 1 : CVA6Cfg.NrLoadBufEntries / 2;
     userCfg.mshrWays = CVA6Cfg.NrLoadBufEntries < 16 ? CVA6Cfg.NrLoadBufEntries : 2;
@@ -339,11 +332,142 @@ module cva6_hpdcache_subsystem
 
   //  I$ instantiation
   //  {{{
-  //    The I$ memory IDs are [ICACHE_RDTXID, ICACHE_RDTXID + 2**ICACHE_MEM_ID_WIDTH): above the
-  //    IDs of the D$ refills, and below the ID of the D$ uncacheable accesses (all ones)
+  //    The I$ is a read-only HPDcache. Its memory IDs are [ICACHE_RDTXID, ICACHE_RDTXID +
+  //    2**ICACHE_MEM_ID_WIDTH): above the IDs of the D$ refills, and below the ID of the D$
+  //    uncacheable accesses (all ones). The AXI arbiter routes the read responses by these ranges.
   localparam int ICACHE_RDTXID = 1 << (CVA6Cfg.MEM_TID_WIDTH - 1);
   localparam int ICACHE_MEM_ID_WIDTH = 2;
 
+  function automatic hpdcache_pkg::hpdcache_user_cfg_t hpicacheSetConfig();
+    hpdcache_pkg::hpdcache_user_cfg_t userCfg = '0;
+    userCfg.nRequesters = 1;
+    userCfg.paWidth = CVA6Cfg.PLEN;
+    userCfg.wordWidth = 32;
+    userCfg.wordUserWidth = 1;  //  no user bits (userEn = 0), but the user types need one bit
+    userCfg.sets = 2 ** (CVA6Cfg.ICACHE_INDEX_WIDTH - $clog2(CVA6Cfg.ICACHE_LINE_WIDTH / 8));
+    userCfg.ways = CVA6Cfg.ICACHE_SET_ASSOC;
+    userCfg.clWords = CVA6Cfg.ICACHE_LINE_WIDTH / userCfg.wordWidth;
+    userCfg.reqWords = CVA6Cfg.FETCH_WIDTH / userCfg.wordWidth;
+    userCfg.reqTransIdWidth = 1;
+    userCfg.reqSrcIdWidth = 1;
+    userCfg.victimSel = hpdcache_pkg::HPDCACHE_VICTIM_RANDOM;
+    userCfg.dataWaysPerRamWord = __minu(CVA6Cfg.ICACHE_SET_ASSOC, 128 / userCfg.wordWidth);
+    userCfg.dataSetsPerRam = userCfg.sets;
+    userCfg.accessWords = __maxu(CVA6Cfg.AxiDataWidth / userCfg.wordWidth, userCfg.reqWords);
+    userCfg.mshrSets = 1;
+    userCfg.mshrWays = 1;
+    userCfg.mshrWaysPerRamWord = userCfg.mshrWays;
+    userCfg.mshrSetsPerRam = userCfg.mshrSets;
+    userCfg.mshrRamByteEnable = 1'b0;
+    userCfg.mshrUseRegbank = 1'b1;
+    userCfg.refillCoreRspFeedthrough = 1'b1;
+    //  The refills of a read-only HPDcache are streamed into the cache: buffer the two flits that
+    //  can arrive while the refill acquires the data RAM port (not the whole cacheline)
+    userCfg.refillFifoDepth = 2;
+    userCfg.wbufDirEntries = 0;
+    userCfg.wbufDataEntries = 0;
+    userCfg.wbufWords = 0;
+    userCfg.wbufTimecntWidth = 3;
+    userCfg.rtabEntries = 1;
+    userCfg.flushEntries = 0;
+    userCfg.flushFifoDepth = 0;
+    userCfg.memAddrWidth = CVA6Cfg.AxiAddrWidth;
+    userCfg.memIdWidth = ICACHE_MEM_ID_WIDTH;
+    userCfg.memDataWidth = CVA6Cfg.AxiDataWidth;
+    userCfg.wtEn = 1'b0;
+    userCfg.wbEn = 1'b0;
+    userCfg.lowLatency = 1'b1;
+    //  The I$ is read-only, so all its cachelines are clean: an uncorrectable error is recovered by
+    //  refetching the cacheline from memory
+    userCfg.eccEn = CVA6Cfg.DcacheEccEnable;
+    return userCfg;
+  endfunction
+
+  localparam hpdcache_pkg::hpdcache_user_cfg_t HPIcacheUserCfg = hpicacheSetConfig();
+  localparam hpdcache_pkg::hpdcache_cfg_t HPIcacheCfg = hpdcache_pkg::hpdcacheBuildConfig(
+      HPIcacheUserCfg
+  );
+
+  `HPDCACHE_TYPEDEF_MEM_ATTR_T(hpicache_mem_addr_t, hpicache_mem_id_t, hpicache_mem_data_t,
+                               hpicache_mem_be_t, HPIcacheCfg);
+  `HPDCACHE_TYPEDEF_MEM_REQ_T(hpicache_mem_req_t, hpicache_mem_addr_t, hpicache_mem_id_t);
+  `HPDCACHE_TYPEDEF_MEM_RESP_R_T(hpicache_mem_resp_r_t, hpicache_mem_id_t, hpicache_mem_data_t);
+  `HPDCACHE_TYPEDEF_MEM_REQ_W_T(hpicache_mem_req_w_t, hpicache_mem_data_t, hpicache_mem_be_t);
+  `HPDCACHE_TYPEDEF_MEM_RESP_W_T(hpicache_mem_resp_w_t, hpicache_mem_id_t);
+
+  `HPDCACHE_TYPEDEF_REQ_ATTR_T(hpicache_req_offset_t, hpicache_data_word_t, hpicache_data_be_t,
+                               hpicache_req_data_t, hpicache_req_be_t, hpicache_req_sid_t,
+                               hpicache_req_tid_t, hpicache_tag_t, HPIcacheCfg);
+  `HPDCACHE_TYPEDEF_REQ_T(hpicache_req_t, hpicache_req_offset_t, hpicache_req_data_t,
+                          hpicache_req_be_t, hpicache_req_sid_t, hpicache_req_tid_t,
+                          hpicache_tag_t);
+  `HPDCACHE_TYPEDEF_RSP_T(hpicache_rsp_t, hpicache_req_data_t, hpicache_req_sid_t,
+                          hpicache_req_tid_t);
+
+  typedef logic [HPIcacheCfg.u.wbufTimecntWidth-1:0] hpicache_wbuf_timecnt_t;
+  typedef logic [HPIcacheCfg.nlineWidth-1:0] hpicache_nline_t;
+
+  logic                 icache_miss_ready;
+  logic                 icache_miss_valid;
+  hpicache_mem_req_t    icache_miss;
+
+  logic                 icache_miss_resp_ready;
+  logic                 icache_miss_resp_valid;
+  hpicache_mem_resp_r_t icache_miss_resp;
+
+  cva6_hpicache_wrapper #(
+      .CVA6Cfg    (CVA6Cfg),
+      .HPDcacheCfg(HPIcacheCfg),
+
+      .ypb_fetch_req_t(ypb_fetch_req_t),
+      .ypb_fetch_rsp_t(ypb_fetch_rsp_t),
+
+      .hpdcache_mem_addr_t    (hpicache_mem_addr_t),
+      .hpdcache_mem_id_t      (hpicache_mem_id_t),
+      .hpdcache_mem_data_t    (hpicache_mem_data_t),
+      .hpdcache_mem_be_t      (hpicache_mem_be_t),
+      .hpdcache_mem_req_t     (hpicache_mem_req_t),
+      .hpdcache_mem_req_w_t   (hpicache_mem_req_w_t),
+      .hpdcache_mem_resp_r_t  (hpicache_mem_resp_r_t),
+      .hpdcache_mem_resp_w_t  (hpicache_mem_resp_w_t),
+      .hpdcache_req_offset_t  (hpicache_req_offset_t),
+      .hpdcache_data_word_t   (hpicache_data_word_t),
+      .hpdcache_req_data_t    (hpicache_req_data_t),
+      .hpdcache_req_be_t      (hpicache_req_be_t),
+      .hpdcache_req_sid_t     (hpicache_req_sid_t),
+      .hpdcache_req_tid_t     (hpicache_req_tid_t),
+      .hpdcache_tag_t         (hpicache_tag_t),
+      .hpdcache_req_t         (hpicache_req_t),
+      .hpdcache_rsp_t         (hpicache_rsp_t),
+      .hpdcache_wbuf_timecnt_t(hpicache_wbuf_timecnt_t),
+      .hpdcache_data_be_t     (hpicache_data_be_t)
+  ) i_icache (
+      .clk_i (clk_i),
+      .rst_ni(rst_ni),
+
+      .icache_enable_i   (icache_en_i),
+      .icache_flush_i    (icache_flush_i),
+      .icache_flush_ack_o(  /*empty*/),
+      .icache_miss_o     (icache_miss_o),
+
+      .ypb_fetch_req_i(ypb_fetch_req_i),
+      .ypb_fetch_rsp_o(ypb_fetch_rsp_o),
+
+      .icache_mem_req_read_ready_i(icache_miss_ready),
+      .icache_mem_req_read_valid_o(icache_miss_valid),
+      .icache_mem_req_read_o      (icache_miss),
+
+      .icache_mem_resp_read_ready_o(icache_miss_resp_ready),
+      .icache_mem_resp_read_valid_i(icache_miss_resp_valid),
+      .icache_mem_resp_read_i      (icache_miss_resp),
+
+      //  AXI NoC doesn't support invalidations
+      .icache_mem_resp_read_inval_i      (1'b0),
+      .icache_mem_resp_read_inval_nline_i(hpicache_nline_t'(0))
+  );
+
+  //  The I$ reads in the memory request and response types of the D$ (with the user bits of the
+  //  capability tags), with the I$ memory IDs offset by ICACHE_RDTXID
   logic                 icache_read_ready;
   logic                 icache_read_valid;
   hpdcache_mem_req_t    icache_read;
@@ -351,35 +475,31 @@ module cva6_hpdcache_subsystem
   logic                 icache_read_resp_valid;
   hpdcache_mem_resp_r_t icache_read_resp;
 
-  //  Instruction cache built on a read-only HPDcache (with ECC when DcacheEccEnable is set), with
-  //  the same memory interface as the D$ (flits of the AXI data width)
-  cva6_hpdcache_icache #(
-      .CVA6Cfg      (CVA6Cfg),
-      .icache_areq_t(icache_areq_t),
-      .icache_arsp_t(icache_arsp_t),
-      .icache_dreq_t(icache_dreq_t),
-      .icache_drsp_t(icache_drsp_t),
-      .mem_req_t    (hpdcache_mem_req_t),
-      .mem_resp_r_t (hpdcache_mem_resp_r_t),
-      .MemIdWidth   (ICACHE_MEM_ID_WIDTH),
-      .MemIdBase    (CVA6Cfg.MEM_TID_WIDTH'(ICACHE_RDTXID))
-  ) i_cva6_hpdcache_icache (
-      .clk_i                (clk_i),
-      .rst_ni               (rst_ni),
-      .flush_i              (icache_flush_i),
-      .en_i                 (icache_en_i),
-      .miss_o               (icache_miss_o),
-      .areq_i               (icache_areq_i),
-      .areq_o               (icache_areq_o),
-      .dreq_i               (icache_dreq_i),
-      .dreq_o               (icache_dreq_o),
-      .mem_req_read_ready_i (icache_read_ready),
-      .mem_req_read_valid_o (icache_read_valid),
-      .mem_req_read_o       (icache_read),
-      .mem_resp_read_ready_o(icache_read_resp_ready),
-      .mem_resp_read_valid_i(icache_read_resp_valid),
-      .mem_resp_read_i      (icache_read_resp)
-  );
+  assign icache_read_valid = icache_miss_valid;
+  assign icache_miss_ready = icache_read_ready;
+
+  always_comb begin : icache_read_comb
+    icache_read = '0;
+    icache_read.mem_req_addr = icache_miss.mem_req_addr;
+    icache_read.mem_req_len = icache_miss.mem_req_len;
+    icache_read.mem_req_size = icache_miss.mem_req_size;
+    icache_read.mem_req_id = hpdcache_mem_id_t'(ICACHE_RDTXID) |
+                             hpdcache_mem_id_t'(icache_miss.mem_req_id);
+    icache_read.mem_req_command = icache_miss.mem_req_command;
+    icache_read.mem_req_atomic = icache_miss.mem_req_atomic;
+    icache_read.mem_req_cacheable = icache_miss.mem_req_cacheable;
+  end
+
+  assign icache_miss_resp_valid = icache_read_resp_valid;
+  assign icache_read_resp_ready = icache_miss_resp_ready;
+
+  always_comb begin : icache_read_resp_comb
+    icache_miss_resp = '0;
+    icache_miss_resp.mem_resp_r_error = icache_read_resp.mem_resp_r_error;
+    icache_miss_resp.mem_resp_r_id = hpicache_mem_id_t'(icache_read_resp.mem_resp_r_id);
+    icache_miss_resp.mem_resp_r_data = icache_read_resp.mem_resp_r_data;
+    icache_miss_resp.mem_resp_r_last = icache_read_resp.mem_resp_r_last;
+  end
   //  }}}
 
   //  AXI arbiter instantiation
@@ -453,18 +573,17 @@ module cva6_hpdcache_subsystem
     else $fatal(1, "the memory IDs of the D$ refills overlap with those of the I$");
     assert (ICACHE_RDTXID + (1 << ICACHE_MEM_ID_WIDTH) < (1 << CVA6Cfg.MEM_TID_WIDTH))
     else $fatal(1, "the memory IDs of the I$ overlap with the uncacheable ID of the D$");
+    assert (HPIcacheCfg.u.mshrSets * HPIcacheCfg.u.mshrWays < (1 << ICACHE_MEM_ID_WIDTH))
+    else $fatal(1, "the I$ memory IDs shall identify its refills and its uncacheable reads");
+    assert (!CVA6Cfg.FETCH_USER_EN)
+    else $fatal(1, "[l1 icache] fetch user bits are not supported by the HPDcache I$");
   end
 
   a_invalid_instruction_fetch :
   assert property (
-    @(posedge clk_i) disable iff (!rst_ni) icache_dreq_o.valid |-> (|icache_dreq_o.data) !== 1'hX)
+    @(posedge clk_i) disable iff (!rst_ni) (ypb_fetch_rsp_o.rvalid && ypb_fetch_req_i.rready) |-> (|ypb_fetch_rsp_o.rdata) !== 1'hX)
   else
-    $warning(
-        1,
-        "[l1 dcache] reading invalid instructions: vaddr=%08X, data=%08X",
-        icache_dreq_o.vaddr,
-        icache_dreq_o.data
-    );
+    $warning(1, "[l1 icache] FETCH reading invalid instructions: data=%08X", ypb_fetch_rsp_o.rdata);
 
   a_invalid_write_data :
   assert property (
