@@ -102,8 +102,11 @@ module commit_stage
     output logic hfence_vvma_o,
     // TO_BE_COMPLETED - CONTROLLER
     output logic hfence_gvma_o,
-    // Breakpoint exception from trigger module
-    input logic break_from_trigger_i
+    // Trigger module
+    input logic sdtrig_commit_icount_valid_i,
+    input logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(CVA6Cfg.NrCommitPorts) : 1)-1:0] sdtrig_commit_icount_nr_instr_i,
+    input logic [CVA6Cfg.XLEN-1:0] sdtrig_commit_action_i,
+    input logic sdtrig_commit_std_exception_valid_i
 );
 
   // ila_0 i_ila_commit (
@@ -156,6 +159,8 @@ module commit_stage
   assign do_halt = commit_instr_i[0].valid && !commit_drop_i[0] && (halt_for_single_step_i || halt_i);
   assign commit_single_step_o = do_halt && halt_for_single_step_i;
 
+  exception_t ex_next_instr_d, ex_next_instr_q;
+
   logic instr_0_is_amo;
   logic [CVA6Cfg.NrCommitPorts-1:0] commit_macro_ack;
   assign instr_0_is_amo = is_amo(commit_instr_i[0].op);
@@ -200,7 +205,8 @@ module commit_stage
     // we do not commit the instruction yet if we requested a halt
     if (commit_instr_i[0].valid && !do_halt) begin
       // we will not commit the instruction if we took an exception
-      if (commit_instr_i[0].ex.valid || break_from_trigger_i) begin
+      if (commit_instr_i[0].ex.valid
+      || ((CVA6Cfg.SdtrigEtrigger || CVA6Cfg.SdtrigItrigger) && sdtrig_commit_std_exception_valid_i || (CVA6Cfg.SdtrigIcount && sdtrig_commit_icount_valid_i && sdtrig_commit_icount_nr_instr_i == 0))) begin
         // However we can drop it (with its exception)
         if (commit_drop_i[0]) begin
           commit_ack_o[0] = 1'b1;
@@ -369,7 +375,9 @@ module commit_stage
                                 && !(commit_instr_i[0].fu inside {CSR})
                                 && !flush_dcache_i
                                 && !((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && instr_0_is_amo)
-                                && !single_step_i) begin
+                                && !single_step_i
+                                && !(CVA6Cfg.Sdtrig && sdtrig_commit_icount_valid_i && sdtrig_commit_icount_nr_instr_i < CVA6Cfg.NrCommitPorts)
+                                && (CVA6Cfg.SdtrigMcontrol6LoadData ? !commit_instr_i[0].ex.timing : !CVA6Cfg.SdtrigMcontrol6LoadData)) begin
         // only if the first instruction didn't throw an exception and this instruction won't throw an exception
         // and the functional unit is of type ALU, LOAD, CTRL_FLOW, MULT, FPU or FPU_VEC
         if (!commit_instr_i[1].ex.valid && (commit_instr_i[1].fu inside {ALU, LOAD, CTRL_FLOW, MULT, FPU, FPU_VEC, CLU})) begin
@@ -422,10 +430,25 @@ module commit_stage
     // interrupts are correctly prioritized in the CSR reg file, exceptions are prioritized here
     exception_o.valid = 1'b0;
     exception_o.cause = '0;
-    exception_o.tval  = '0;
+    exception_o.tval = '0;
     exception_o.tval2 = '0;
     exception_o.tinst = '0;
-    exception_o.gva   = 1'b0;
+    exception_o.gva = 1'b0;
+    exception_o.timing = 1'b0;
+
+    if (CVA6Cfg.SdtrigMcontrol6LoadData) begin
+      if (commit_ack_o[0]) begin
+        if(commit_instr_i[0].ex.timing && commit_ack_o[0]) begin //save exception if timing is set, with priority to port 0
+          ex_next_instr_d = commit_instr_i[0].ex;
+        end else if (CVA6Cfg.NrCommitPorts > 1 && commit_instr_i[1].ex.timing && commit_ack_o[1]) begin
+          ex_next_instr_d = commit_instr_i[1].ex;
+        end else begin
+          ex_next_instr_d = ex_next_instr_q;
+        end
+      end
+    end else begin
+      ex_next_instr_d = '0;
+    end
 
     // we need a valid instruction in the commit stage
     if (commit_instr_i[0].valid && !commit_drop_i[0]) begin
@@ -470,9 +493,37 @@ module commit_stage
       exception_o.valid = 1'b0;
     end
 
-    if (CVA6Cfg.SDTRIG && !CVA6Cfg.DebugEn && break_from_trigger_i) begin
+    if ((CVA6Cfg.SdtrigIcount && sdtrig_commit_icount_valid_i && sdtrig_commit_icount_nr_instr_i == 'd0)
+    || ((CVA6Cfg.SdtrigEtrigger || CVA6Cfg.SdtrigItrigger) && sdtrig_commit_std_exception_valid_i && commit_instr_i[0].valid)) begin
       exception_o.valid = 1'b1;
-      exception_o.cause = 32'h00000003;
+      exception_o.cause = sdtrig_commit_action_i;
+      exception_o.tval  = (CVA6Cfg.TvalEn) ? commit_instr_i[0].pc : '0;
     end
+
+    if(CVA6Cfg.SdtrigMcontrol6LoadData && ex_next_instr_q.timing && !commit_instr_i[0].ex.timing) begin
+      //there should never be 2 timing bits set one after the other (port 1 and 2) because LSU can only make one mem access at a time
+      exception_o = ex_next_instr_q;
+      exception_o.timing = 1'b0;
+      exception_o.valid = 1'b1;
+      ex_next_instr_d = '0;
+    end
+  end
+
+  if (CVA6Cfg.SdtrigMcontrol6LoadData) begin
+    always_ff @(posedge clk_i, negedge rst_ni) begin
+      if (!rst_ni) begin
+        ex_next_instr_q.valid  <= 1'b0;
+        ex_next_instr_q.cause  <= '0;
+        ex_next_instr_q.tval   <= '0;
+        ex_next_instr_q.tval2  <= '0;
+        ex_next_instr_q.tinst  <= '0;
+        ex_next_instr_q.gva    <= 1'b0;
+        ex_next_instr_q.timing <= 1'b0;
+      end else begin
+        ex_next_instr_q <= ex_next_instr_d;
+      end
+    end
+  end else begin
+    assign ex_next_instr_q = '0;
   end
 endmodule
