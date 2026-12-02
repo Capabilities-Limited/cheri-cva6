@@ -535,6 +535,11 @@ module cva6_mmu
   // check if we need to do translation or if we are always ready (e.g.: we are not translating anything)
   assign lsu_dtlb_hit_o = (en_ld_st_translation_i || en_ld_st_g_translation_i) ? dtlb_lu_hit : 1'b1;
 
+  // check if data loads are allowed from the page
+  logic allow_ld;
+  assign allow_ld = !en_ld_st_translation_i ||
+                    (dtlb_pte_q.r && !hlvx_inst_i) ||
+                    (dtlb_pte_q.x && (mxr_i || hlvx_inst_i || (vmxr_i && ld_st_v_i && CVA6Cfg.RVH)));
 
   // The data interface is simpler and only consists of a request/response interface
   always_comb begin : data_interface
@@ -689,7 +694,7 @@ module cva6_mmu
               lsu_exception_o.gva = ld_st_v_i;
             end
             // check for sufficient access privileges - throw a page fault if necessary
-          end else if (daccess_err || canonical_addr_check) begin
+          end else if (!allow_ld || daccess_err || canonical_addr_check) begin
             lsu_exception_o.cause = riscv::LOAD_PAGE_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (CVA6Cfg.RVH) begin
