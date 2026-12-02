@@ -68,6 +68,7 @@ module wt_axi_adapter
   localparam AxiWdBlenDcache = CVA6Cfg.CLEN / CVA6Cfg.AxiDataWidth - 1;
   localparam AxiRdCapBlenDcache = CVA6Cfg.CLEN / CVA6Cfg.AxiDataWidth - 1;
   localparam AxiWNumWords = (CVA6Cfg.CLEN / CVA6Cfg.AxiDataWidth);
+  localparam AxiWordsPerCap = CVA6Cfg.AxiDataWidth >= CVA6Cfg.CLEN ? CVA6Cfg.AxiDataWidth / CVA6Cfg.CLEN : 1;
 
   ///////////////////////////////////////////////////////
   // request path
@@ -142,13 +143,13 @@ module wt_axi_adapter
   always_comb begin : p_axi_req
     // write channel
     axi_wr_id_in = {{CVA6Cfg.AxiIdWidth - 1{1'b0}}, arb_idx};
-    if (dcache_data.size[2]) begin
+    if (CVA6Cfg.AxiDataWidth < CVA6Cfg.CLEN) begin
       for (int k = 0; k < AxiWNumWords; k++) begin
-        axi_wr_data[k] = dcache_data.data[k*CVA6Cfg.XLEN+:CVA6Cfg.XLEN];
+        axi_wr_data[k] = dcache_data.data[k*CVA6Cfg.AxiDataWidth+:CVA6Cfg.AxiDataWidth];
         axi_wr_user[k] = dcache_data.user;
       end
     end else begin
-      axi_wr_data[0] = {(CVA6Cfg.AxiDataWidth / CVA6Cfg.XLEN) {dcache_data.data[CVA6Cfg.XLEN-1:0]}};
+      axi_wr_data[0] = {AxiWordsPerCap{dcache_data.data[CVA6Cfg.CLEN-1:0]}};
       axi_wr_user[0] = dcache_data.user;
       for (int k = 1; k < AxiWNumWords; k++) begin
         axi_wr_data[k] = '0;
@@ -298,7 +299,7 @@ module wt_axi_adapter
                 };
                 AMO_AND: begin
                   // in this case we need to invert the data to get a "CLR"
-                  axi_wr_data[0] = ~{(CVA6Cfg.AxiDataWidth / CVA6Cfg.XLEN) {dcache_data.data[CVA6Cfg.XLEN-1:0]}};
+                  axi_wr_data[0] = ~{AxiWordsPerCap{dcache_data.data[CVA6Cfg.CLEN-1:0]}};
                   axi_wr_user = ~{(CVA6Cfg.AxiDataWidth / CVA6Cfg.XLEN) {dcache_data.user}};
                   axi_wr_atop = {
                     axi_pkg::ATOP_ATOMICLOAD, axi_pkg::ATOP_LITTLE_END, axi_pkg::ATOP_CLR
