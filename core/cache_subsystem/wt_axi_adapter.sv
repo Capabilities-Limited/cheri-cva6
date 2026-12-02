@@ -300,7 +300,11 @@ module wt_axi_adapter
                 AMO_AND: begin
                   // in this case we need to invert the data to get a "CLR"
                   axi_wr_data[0] = ~{AxiWordsPerCap{dcache_data.data[CVA6Cfg.CLEN-1:0]}};
-                  axi_wr_user = ~{(CVA6Cfg.AxiDataWidth / CVA6Cfg.XLEN) {dcache_data.user}};
+                  if (!CVA6Cfg.CheriPresent) begin
+                    // With CHERI, these are tag bits, and it's not correct to set these
+                    // on an AMO.
+                    axi_wr_user = ~{(CVA6Cfg.AxiDataWidth / CVA6Cfg.XLEN) {dcache_data.user}};
+                  end
                   axi_wr_atop = {
                     axi_pkg::ATOP_ATOMICLOAD, axi_pkg::ATOP_LITTLE_END, axi_pkg::ATOP_CLR
                   };
