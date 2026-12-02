@@ -122,26 +122,37 @@ end else if (ATOM_SIZE == NDATA*DATA_SIZE) begin
       .RdData_DO(rdata)
     );
 end else if (ATOM_SIZE == 8 && ((NDATA*DATA_SIZE) % 8) == 0) begin
-    //  Other widths with byte enables (e.g. ECC codewords: 72 or 144 bits), with the byte-write
-    //  template inferred as a block RAM by Vivado
-    localparam int unsigned NBYTES = NDATA*DATA_SIZE/8;
+    //  Other widths with byte enables (e.g. ECC codewords: 72, 144 or 160 bits). A generic
+    //  N-byte write template is not inferred as block RAM by Vivado (it falls back to
+    //  flip-flops), so tile the row over 64-bit byte-enable RAMs and leave the top of the
+    //  last slice unused.
+    localparam int unsigned NBYTES  = NDATA*DATA_SIZE/8;
+    localparam int unsigned NSLICES = (NBYTES + 7)/8;
 
-    logic [NBYTES-1:0][7:0] mem [DEPTH];
-    logic [NBYTES-1:0]      __be;
-    logic [NBYTES-1:0][7:0] __wdata;
+    logic [NSLICES*8-1:0][7:0] __wdata;
+    logic [NSLICES*8-1:0][7:0] __rdata;
+    logic [NSLICES*8-1:0]      __be;
 
-    assign __be = wbyteenable;
-    assign __wdata = wdata;
+    assign __wdata = (NSLICES*64)'(wdata);
+    assign __be    = (NSLICES*8)'(wbyteenable);
+    assign rdata   = __rdata[NBYTES-1:0];
 
-    always_ff @(posedge clk) begin
-        if (cs) begin
-            if (we) begin
-                for (int i = 0; i < int'(NBYTES); i++) begin
-                    if (__be[i]) mem[addr][i] <= __wdata[i];
-                end
-            end
-            rdata <= mem[addr];
-        end
+    for (genvar s = 0; s < NSLICES; s++) begin : gen_slice
+        SyncSpRamBeNx64 #(
+            .ADDR_WIDTH(ADDR_SIZE),
+            .DATA_DEPTH(DEPTH),
+            .OUT_REGS  (0),
+            .SIM_INIT  (1)
+        ) SyncSpRam_i (
+            .Clk_CI   (clk),
+            .Rst_RBI  (rst_n),
+            .CSel_SI  (cs),
+            .WrEn_SI  (we),
+            .BEn_SI   (__be[s*8 +: 8]),
+            .Addr_DI  (addr),
+            .WrData_DI(__wdata[s*8 +: 8]),
+            .RdData_DO(__rdata[s*8 +: 8])
+        );
     end
 end else begin
     $fatal(1, "DATASIZE=%d, in not supported", NDATA*DATA_SIZE);
