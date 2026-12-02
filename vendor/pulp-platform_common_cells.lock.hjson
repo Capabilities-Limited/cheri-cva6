@@ -9,6 +9,6 @@
   upstream:
   {
     url: https://github.com/pulp-platform/common_cells.git
-    rev: b5ec8905ed7828655155b0ae971023adf793c600
+    rev: 1281545696eb3fcba50ec5b4275993476a3c710e
   }
 }

@@ -9,9 +9,10 @@
 // specific language governing permissions and limitations under the License.
 
 // Fall-through register with a simple stream-like ready/valid handshake.
-// This register does not cut combinatorial paths on any signals: in case the module at its output
-// is ready to accept data within the same clock cycle, they are forwarded. Use this module to get a
-// 'default ready' behavior towards the input.
+// This register does not cut the combinatorial path on the valid and data signals.
+// It only cuts the combinatorial path on the ready signal.
+// In case the module at its output is ready to accept data within the same clock cycle, they are forwarded.
+// Use this module to get a 'default ready' behavior towards the input.
 module fall_through_register #(
     parameter type T = logic  // Vivado requires a default value for type parameters.
 ) (
@@ -32,9 +33,8 @@ module fall_through_register #(
     logic   fifo_empty,
             fifo_full;
 
-    fifo_v2 #(
+    fifo_v3 #(
         .FALL_THROUGH   (1'b1),
-        .DATA_WIDTH     ($size(T)),
         .DEPTH          (1),
         .dtype          (T)
     ) i_fifo (
@@ -44,8 +44,7 @@ module fall_through_register #(
         .testmode_i     (testmode_i),
         .full_o         (fifo_full),
         .empty_o        (fifo_empty),
-        .alm_full_o     ( ),
-        .alm_empty_o    ( ),
+        .usage_o        (),
         .data_i         (data_i),
         .push_i         (valid_i & ~fifo_full),
         .data_o         (data_o),
