@@ -50,6 +50,8 @@ module cva6
       logic [31:0] tinst;  // transformed instruction information
       logic gva;  // signals when a guest virtual address is written to tval
       logic valid;
+      //timing of exception, timing = 0 : break immediately or timing = 1 break immediatemy AFTER (let current instruction commit but only this one)
+      logic timing;
     },
 
     // cache request ports
@@ -643,8 +645,20 @@ module cva6
   //jvt
   jvt_t jvt;
   // trigger module
-  logic debug_from_trigger;
-  logic break_from_trigger;
+  logic
+      sdtrig_commit_std_exception_valid,
+      sdtrig_sb_std_exception_valid,
+      sdtrig_load_stall,
+      sdtrig_load_cancel,
+      sdtrig_store_stall;
+  logic [CVA6Cfg.XLEN-1:0] sdtrig_decoder_action[CVA6Cfg.NrIssuePorts];
+  logic [CVA6Cfg.XLEN-1:0] sdtrig_load_action, sdtrig_store_action, sdtrig_commit_action;
+  logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_inputs_operand_a;
+  logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_inputs_operand_c;
+  logic sdtrig_lsu_inputs_we, sdtrig_lsu_inputs_valid;
+  logic sdtrig_commit_icount_valid;
+  logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(CVA6Cfg.NrCommitPorts) : 1)-1:0] sdtrig_commit_icount_nr_instr;
+
   riscv::cbie_t mcbie, scbie, hcbie;
   logic mcbcfe, scbcfe, hcbcfe;
   // ----------------------------
@@ -822,7 +836,6 @@ module cva6
       .compressed_valid_o(x_compressed_valid),
       .compressed_req_o(x_compressed_req),
       .jvt_i(jvt),
-      .debug_from_trigger_i(debug_from_trigger),
       // DCACHE interfaces
       .dcache_req_ports_i(dcache_req_ports_cache_id),
       .dcache_req_ports_o(dcache_req_ports_id_cache),
@@ -831,7 +844,9 @@ module cva6
       .int_mode_resolved_branch_i(cva6_cheri_pkg::get_cap_reg_int_mode(
           resolved_branch.target_address
       )),
-      .mispredict_redirect_i(resolved_branch.is_mispredict)
+      .mispredict_redirect_i(resolved_branch.is_mispredict),
+      //Trigger Module command signal
+      .sdtrig_decoder_action_i(sdtrig_decoder_action)
   );
 
   logic [CVA6Cfg.NrWbPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] trans_id_ex_id;
@@ -1108,44 +1123,44 @@ module cva6
       .stall_st_pending_i      (stall_st_pending_ex),
       .no_st_pending_o         (no_st_pending_ex),
       // FPU
-      .fpu_ready_o             (fpu_ready_ex_id),
-      .fpu_valid_i             (fpu_valid_id_ex),
-      .fpu_fmt_i               (fpu_fmt_id_ex),
-      .fpu_rm_i                (fpu_rm_id_ex),
-      .fpu_frm_i               (frm_csr_id_issue_ex),
-      .fpu_prec_i              (fprec_csr_ex),
-      .fpu_trans_id_o          (fpu_trans_id_ex_id),
-      .fpu_result_o            (fpu_result_ex_id),
-      .fpu_valid_o             (fpu_valid_ex_id),
-      .fpu_exception_o         (fpu_exception_ex_id),
-      .fpu_early_valid_o       (fpu_early_valid_ex_id),
+      .fpu_ready_o                  (fpu_ready_ex_id),
+      .fpu_valid_i                  (fpu_valid_id_ex),
+      .fpu_fmt_i                    (fpu_fmt_id_ex),
+      .fpu_rm_i                     (fpu_rm_id_ex),
+      .fpu_frm_i                    (frm_csr_id_issue_ex),
+      .fpu_prec_i                   (fprec_csr_ex),
+      .fpu_trans_id_o               (fpu_trans_id_ex_id),
+      .fpu_result_o                 (fpu_result_ex_id),
+      .fpu_valid_o                  (fpu_valid_ex_id),
+      .fpu_exception_o              (fpu_exception_ex_id),
+      .fpu_early_valid_o            (fpu_early_valid_ex_id),
       // ALU2
-      .alu2_valid_i            (alu2_valid_id_ex),
-      .amo_valid_commit_i      (amo_valid_commit),
-      .amo_req_o               (amo_req),
-      .amo_resp_i              (amo_resp),
+      .alu2_valid_i                 (alu2_valid_id_ex),
+      .amo_valid_commit_i           (amo_valid_commit),
+      .amo_req_o                    (amo_req),
+      .amo_resp_i                   (amo_resp),
       // CoreV-X-Interface
-      .x_valid_i               (x_issue_valid_id_ex),
-      .x_ready_o               (x_issue_ready_ex_id),
-      .x_off_instr_i           (x_off_instr_id_ex),
-      .x_transaction_rejected_i(x_transaction_rejected),
-      .x_trans_id_o            (x_trans_id_ex_id),
-      .x_exception_o           (x_exception_ex_id),
-      .x_result_o              (x_result_ex_id),
-      .x_valid_o               (x_valid_ex_id),
-      .x_we_o                  (x_we_ex_id),
-      .x_rd_o                  (x_rd_ex_id),
-      .x_result_valid_i        (x_result_valid),
-      .x_result_i              (x_result),
-      .x_result_ready_o        (x_result_ready),
+      .x_valid_i                    (x_issue_valid_id_ex),
+      .x_ready_o                    (x_issue_ready_ex_id),
+      .x_off_instr_i                (x_off_instr_id_ex),
+      .x_transaction_rejected_i     (x_transaction_rejected),
+      .x_trans_id_o                 (x_trans_id_ex_id),
+      .x_exception_o                (x_exception_ex_id),
+      .x_result_o                   (x_result_ex_id),
+      .x_valid_o                    (x_valid_ex_id),
+      .x_we_o                       (x_we_ex_id),
+      .x_rd_o                       (x_rd_ex_id),
+      .x_result_valid_i             (x_result_valid),
+      .x_result_i                   (x_result),
+      .x_result_ready_o             (x_result_ready),
       // Accelerator
-      .acc_valid_i             (acc_valid_acc_ex),
+      .acc_valid_i                  (acc_valid_acc_ex),
       // Accelerator MMU access
-      .acc_mmu_req_i           (acc_mmu_req),
-      .acc_mmu_resp_o          (acc_mmu_resp),
+      .acc_mmu_req_i                (acc_mmu_req),
+      .acc_mmu_resp_o               (acc_mmu_resp),
       // Performance counters
-      .itlb_miss_o             (itlb_miss_ex_perf),
-      .dtlb_miss_o             (dtlb_miss_ex_perf),
+      .itlb_miss_o                  (itlb_miss_ex_perf),
+      .dtlb_miss_o                  (dtlb_miss_ex_perf),
       // Memory Management
       .enable_translation_i    (enable_translation_csr_ex),      // from CSR
       .enable_g_translation_i  (enable_g_translation_csr_ex),    // from CSR
@@ -1173,16 +1188,26 @@ module cva6
       .icache_areq_i           (icache_areq_cache_ex),
       .icache_areq_o           (icache_areq_ex_cache),
       // DCACHE interfaces
-      .dcache_req_ports_i      (dcache_req_ports_cache_ex),
-      .dcache_req_ports_o      (dcache_req_ports_ex_cache),
-      .dcache_wbuffer_empty_i  (dcache_commit_wbuffer_empty),
-      .dcache_wbuffer_not_ni_i (dcache_commit_wbuffer_not_ni),
+      .dcache_req_ports_i           (dcache_req_ports_cache_ex),
+      .dcache_req_ports_o           (dcache_req_ports_ex_cache),
+      .dcache_wbuffer_empty_i       (dcache_commit_wbuffer_empty),
+      .dcache_wbuffer_not_ni_i      (dcache_commit_wbuffer_not_ni),
       // PMP
-      .pmpcfg_i                (pmpcfg),
-      .pmpaddr_i               (pmpaddr),
+      .pmpcfg_i                     (pmpcfg),
+      .pmpaddr_i                    (pmpaddr),
       //RVFI
-      .rvfi_lsu_ctrl_o         (rvfi_lsu_ctrl),
-      .rvfi_mem_paddr_o        (rvfi_mem_paddr)
+      .rvfi_lsu_ctrl_o              (rvfi_lsu_ctrl),
+      .rvfi_mem_paddr_o             (rvfi_mem_paddr),
+      //Trigger module command signals
+      .sdtrig_load_stall_i          (sdtrig_load_stall),
+      .sdtrig_load_cancel_i         (sdtrig_load_cancel),
+      .sdtrig_load_action_i         (sdtrig_load_action),
+      .sdtrig_store_stall_i         (sdtrig_store_stall),
+      .sdtrig_store_action_i        (sdtrig_store_action),
+      .sdtrig_lsu_inputs_operand_a_o(sdtrig_lsu_inputs_operand_a),
+      .sdtrig_lsu_inputs_operand_c_o(sdtrig_lsu_inputs_operand_c),
+      .sdtrig_lsu_inputs_we_o       (sdtrig_lsu_inputs_we),
+      .sdtrig_lsu_inputs_valid_o    (sdtrig_lsu_inputs_valid)
   );
 
   // ---------
@@ -1237,7 +1262,10 @@ module cva6
       .sfence_vma_o          (sfence_vma_commit_controller),
       .hfence_vvma_o         (hfence_vvma_commit_controller),
       .hfence_gvma_o         (hfence_gvma_commit_controller),
-      .break_from_trigger_i  (break_from_trigger)
+      .sdtrig_commit_std_exception_valid_i(sdtrig_commit_std_exception_valid),
+      .sdtrig_commit_icount_valid_i       (sdtrig_commit_icount_valid),
+      .sdtrig_commit_action_i             (sdtrig_commit_action),
+      .sdtrig_commit_icount_nr_instr_i    (sdtrig_commit_icount_nr_instr)
   );
 
   assign commit_ack = commit_macro_ack & ~commit_drop_id_commit;
@@ -1245,6 +1273,15 @@ module cva6
   // ---------
   // CSR
   // ---------
+
+  //Trigger Module assignments
+  logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.VLEN-1:0] fetch_sdtrig_pc;
+  logic [CVA6Cfg.NrIssuePorts-1:0][31:0] fetch_sdtrig_instr;
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; ++i) begin
+    assign fetch_sdtrig_pc[i] = CVA6Cfg.SdtrigMcontrol6ExecAddr ? fetch_entry_if_id[i].address : '0;
+    assign fetch_sdtrig_instr[i] = CVA6Cfg.SdtrigMcontrol6ExecData ? fetch_entry_if_id[i].instruction : '0;
+  end
+
   csr_regfile #(
       .CVA6Cfg           (CVA6Cfg),
       .exception_t       (exception_t),
@@ -1340,13 +1377,29 @@ module cva6
       .hcbcfe_o                (hcbcfe),
       .jvt_o                   (jvt),
       //RVFI
-      .rvfi_csr_o              (rvfi_csr),
+      .rvfi_csr_o                         (rvfi_csr),
       // Trigger Signals
-      .debug_from_trigger_o    (debug_from_trigger),
-      .vaddr_from_lsu_i        (rvfi_lsu_ctrl.vaddr),
-      .orig_instr_i            (orig_instr_id_issue),
-      .store_result_i          (reg_to_x(store_result_ex_id)),
-      .break_from_trigger_o    (break_from_trigger)
+      .sdtrig_commit_std_exception_valid_o(sdtrig_commit_std_exception_valid),
+      //Decoder/FE <-> Trigger Module
+      .fetch_sdtrig_pc_i                  (fetch_sdtrig_pc),
+      .fetch_sdtrig_instr_i               (fetch_sdtrig_instr),
+      .sdtrig_decoder_action_o            (sdtrig_decoder_action),
+      //Load/Store Unit <-> Trigger Module
+      .sdtrig_lsu_inputs_vaddr_i          (sdtrig_lsu_inputs_operand_a),
+      .sdtrig_lsu_inputs_data_i           (sdtrig_lsu_inputs_operand_c),
+      .sdtrig_lsu_inputs_fu_i             (sdtrig_lsu_inputs_we),
+      .sdtrig_lsu_inputs_valid_i          (sdtrig_lsu_inputs_valid),
+      .sdtrig_load_data_i                 (reg_to_x(load_result_ex_id)),
+      .sdtrig_load_valid_i                (load_valid_ex_id),
+      .sdtrig_load_stall_o                (sdtrig_load_stall),
+      .sdtrig_load_cancel_o               (sdtrig_load_cancel),
+      .sdtrig_load_action_o               (sdtrig_load_action),
+      .sdtrig_store_stall_o               (sdtrig_store_stall),
+      .sdtrig_store_action_o              (sdtrig_store_action),
+      //Commit <- Trigger module
+      .sdtrig_commit_icount_valid_o       (sdtrig_commit_icount_valid),
+      .sdtrig_commit_action_o             (sdtrig_commit_action),
+      .sdtrig_commit_icount_nr_instr_o    (sdtrig_commit_icount_nr_instr)
   );
 
   // ------------------------
