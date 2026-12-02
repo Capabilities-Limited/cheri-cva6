@@ -42,6 +42,7 @@ vendor/pulp-platform/common_cells/src/deprecated/rrarbiter.sv
 vendor/pulp-platform/common_cells/src/deprecated/fifo_v1.sv
 vendor/pulp-platform/common_cells/src/deprecated/fifo_v2.sv
 vendor/pulp-platform/common_cells/src/fifo_v3.sv
+vendor/pulp-platform/common_cells/src/shift_reg_gated.sv
 vendor/pulp-platform/common_cells/src/shift_reg.sv
 vendor/pulp-platform/common_cells/src/lfsr_8bit.sv
 vendor/pulp-platform/common_cells/src/lfsr.sv

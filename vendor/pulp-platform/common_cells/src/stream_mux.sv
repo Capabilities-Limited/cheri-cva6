@@ -8,6 +8,8 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+`include "common_cells/assertions.svh"
+
 /// Stream multiplexer: connects the output to one of `N_INP` data streams with valid-ready
 /// handshaking.
 
@@ -15,13 +17,13 @@ module stream_mux #(
   parameter type DATA_T = logic,  // Vivado requires a default value for type parameters.
   parameter integer N_INP = 0,    // Synopsys DC requires a default value for value parameters.
   /// Dependent parameters, DO NOT OVERRIDE!
-  parameter integer LOG_N_INP = $clog2(N_INP)
+  parameter integer SEL_WIDTH = cf_math_pkg::idx_width(N_INP)
 ) (
   input  DATA_T [N_INP-1:0]     inp_data_i,
   input  logic  [N_INP-1:0]     inp_valid_i,
   output logic  [N_INP-1:0]     inp_ready_o,
 
-  input  logic  [LOG_N_INP-1:0] inp_sel_i,
+  input  logic  [SEL_WIDTH-1:0] inp_sel_i,
 
   output DATA_T                 oup_data_o,
   output logic                  oup_valid_o,
@@ -35,12 +37,8 @@ module stream_mux #(
   assign oup_data_o   = inp_data_i[inp_sel_i];
   assign oup_valid_o  = inp_valid_i[inp_sel_i];
 
-// pragma translate_off
-`ifndef VERILATOR
-  initial begin: p_assertions
-    assert (N_INP >= 1) else $fatal (1, "The number of inputs must be at least 1!");
-  end
+`ifndef COMMON_CELLS_ASSERTS_OFF
+  `ASSERT_INIT(n_inp_0, N_INP >= 1, "The number of inputs must be at least 1!")
 `endif
-// pragma translate_on
 
 endmodule
