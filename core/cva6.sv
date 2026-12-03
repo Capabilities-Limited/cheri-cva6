@@ -366,7 +366,14 @@ module cva6
     // noc request, can be AXI or OpenPiton - SUBSYSTEM
     output noc_req_t noc_req_o,
     // noc response, can be AXI or OpenPiton - SUBSYSTEM
-    input noc_resp_t noc_resp_i
+    input noc_resp_t noc_resp_i,
+    // I$ ECC error corrected, one-cycle pulse (HPDcache only; the read-only I$ recovers every
+    // error by refetching, so it has no uncorrectable output) - SUBSYSTEM
+    output logic icache_ecc_cor_err_o,
+    // D$ ECC error corrected, one-cycle pulse (HPDcache only) - SUBSYSTEM
+    output logic dcache_ecc_cor_err_o,
+    // D$ uncorrectable ECC error detected, one-cycle pulse (HPDcache only) - SUBSYSTEM
+    output logic dcache_ecc_unc_err_o
 );
 
   localparam type interrupts_t = struct packed {
@@ -637,6 +644,10 @@ module cva6
   logic dcache_dat_unc_err_csr;
   logic dcache_dir_cor_err_csr;
   logic dcache_dir_unc_err_csr;
+
+  // D$ ECC error pulses for the SoC: directory and data errors ORed together
+  assign dcache_ecc_cor_err_o = dcache_dat_cor_err_csr | dcache_dir_cor_err_csr;
+  assign dcache_ecc_unc_err_o = dcache_dat_unc_err_csr | dcache_dir_unc_err_csr;
   logic csr_write_fflags_commit_cs;
   logic icache_en_csr;
   logic acc_cons_en_csr;
@@ -1554,6 +1565,7 @@ module cva6
     assign dcache_dat_unc_err_csr = 1'b0;
     assign dcache_dir_cor_err_csr = 1'b0;
     assign dcache_dir_unc_err_csr = 1'b0;
+    assign icache_ecc_cor_err_o   = 1'b0;
   end else if (
         CVA6Cfg.DCacheType == config_pkg::HPDCACHE_WT ||
         CVA6Cfg.DCacheType == config_pkg::HPDCACHE_WB ||
@@ -1601,6 +1613,7 @@ module cva6
         .dcache_dat_unc_err_o (dcache_dat_unc_err_csr),
         .dcache_dir_cor_err_o (dcache_dir_cor_err_csr),
         .dcache_dir_unc_err_o (dcache_dir_unc_err_csr),
+        .icache_ecc_cor_err_o (icache_ecc_cor_err_o),
 
         .dcache_amo_req_i (amo_req),
         .dcache_amo_resp_o(amo_resp),
@@ -1684,6 +1697,7 @@ module cva6
     assign dcache_dat_unc_err_csr       = 1'b0;
     assign dcache_dir_cor_err_csr       = 1'b0;
     assign dcache_dir_unc_err_csr       = 1'b0;
+    assign icache_ecc_cor_err_o         = 1'b0;
     assign inval_ready                  = 1'b1;
     assign miss_vld_bits                = '0;
   end

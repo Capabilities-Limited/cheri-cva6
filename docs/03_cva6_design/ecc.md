@@ -23,8 +23,26 @@ The MSHRs, replay table, write buffer and refill FIFOs are not protected.
 ## Correctable errors
 When a correctible error is detected, the request waits in the replay table while the error handler writes the corrected directory entry, data row and tags back to the RAMs; the request is then replayed, reading the corrected data.
 D$ errors are counted in the `CSR_DCACHE` (0x7C1) counters: directory and data, correctable (and also uncorrectable), 4 bits each, saturating, clearable by writing the CSR.
-I$ and tag-cache errors are not currently counted anywhere.
+I$ and tag-cache errors are not counted; they appear only on the error signals below.
 A permanent fault that keeps producing correctable errors replays the request forever (livelock).
+
+## Error signals for the SoC
+Each cache drives one-cycle pulses that an SoC can watch, e.g. to count errors or raise an interrupt.
+Directory and data (including capability-tag) errors are ORed together.
+
+| Module | Output | Pulses when |
+|---|---|---|
+| `cva6` | `dcache_ecc_cor_err_o` | A D$ error was corrected, or an uncorrectable error hit a clean line (recovered by refetching) |
+| `cva6` | `dcache_ecc_unc_err_o` | A D$ error could not be recovered (dirty data or directory) |
+| `cva6` | `icache_ecc_cor_err_o` | An I$ error was detected; the I$ is read-only, so every error is recovered and there is no uncorrectable output |
+| `axi_tagctrl_top` | `ecc_cor_err_o` | As for the D$, in the root or leaf tag cache |
+| `axi_tagctrl_top` | `ecc_unc_err_o` | As for the D$, in the root or leaf tag cache |
+
+The D$ pair carries the same events as the `CSR_DCACHE` counters.
+A pulse means an access detected the error, so the over-reporting rules below apply.
+A permanent correctable fault pulses on every replay.
+Errors found only on eviction or flush do not pulse.
+The outputs are 0 without ECC, and the `cva6` ones are 0 for non-HPDcache caches.
 
 ## Uncorrectable errors in the D$ and I$
 The handling depends on where the error is and whether the line is dirty.
@@ -38,7 +56,7 @@ A capability tag that cannot be corrected always reads as 0, so a memory fault c
 
 How the error reaches the core (D$):
 - **Loads:** exception cause 19 (`HARDWARE_ERROR`), with `tval` set to the load address.
-- **Stores:** no exception. The store is **dropped silently**; only the CSR counter records it.
+- **Stores:** no exception. The store is **dropped silently**; only the CSR counter and `dcache_ecc_unc_err_o` record it.
 - **AMOs:** no exception; the AMO completes without updating memory.
 - **Page-table walks:** the error is ignored and the walker uses the returned data.
 
@@ -84,10 +102,11 @@ Errors with no reporting path are dropped:
 - Evictions write a row with an uncorrectable error back as zeros, clearing its 64 tags.
 - Error responses to eviction writes to memory are discarded.
 
-There is no ECC counter, status bit or interrupt in the tag controller (the cache error events are unconnected, and the configuration error output is not connected at the top level).
+The tag controller has no ECC counter, status bit or interrupt; its only report is the `ecc_cor_err_o`/`ecc_unc_err_o` pulses (see Error signals for the SoC).
+Its configuration error output is not connected at the top level.
 
 ## Known gaps
 - Stores, AMOs and page-table walks do not report uncorrectable errors.
 - A directory error in a dirty line loses its data; for a tag-cache leaf line, the older copy in memory can bring back a cleared tag.
-- I$ and tag-cache errors are not counted, and there is no error interrupt.
+- I$ and tag-cache errors are not counted in a CSR, and there is no error interrupt; the SoC must watch the error signals.
 - A permanent correctable fault livelocks the request.

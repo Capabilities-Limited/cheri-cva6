@@ -64,7 +64,12 @@ module cva6_hpdcache_icache
     output mem_req_t     mem_req_read_o,
     output logic         mem_resp_read_ready_o,
     input  logic         mem_resp_read_valid_i,
-    input  mem_resp_r_t  mem_resp_read_i
+    input  mem_resp_r_t  mem_resp_read_i,
+
+    //  ECC error corrected (one-cycle pulse; directory and data ORed together). The I$ is
+    //  read-only, so every line is clean and every error is recovered by refetching: the
+    //  HPDcache reports uncorrectable errors here as corrected, and never as uncorrectable.
+    output logic         ecc_cor_err_o
 );
 
   //  HPDcache configuration
@@ -174,6 +179,9 @@ module cva6_hpdcache_icache
   logic                 mem_resp_read_ready, mem_resp_read_valid;
   hpdcache_mem_resp_r_t mem_resp_read;
 
+  logic dir_cor_err, dat_cor_err;
+  assign ecc_cor_err_o = dir_cor_err | dat_cor_err;
+
   hpdcache #(
       .HPDcacheCfg          (HPDcacheCfg),
       .UncachedLoadOnly     (1'b1),
@@ -239,10 +247,10 @@ module cva6_hpdcache_icache
 
       .evt_cache_write_miss_o (  /* unused */),
       .evt_cache_read_miss_o  (  /* unused */),
-      .evt_cache_dir_unc_err_o(  /* unused */),
-      .evt_cache_dir_cor_err_o(  /* unused */),
-      .evt_cache_dat_unc_err_o(  /* unused */),
-      .evt_cache_dat_cor_err_o(  /* unused */),
+      .evt_cache_dir_unc_err_o(  /* unused: never set without write-back */),
+      .evt_cache_dir_cor_err_o(dir_cor_err),
+      .evt_cache_dat_unc_err_o(  /* unused: never set without write-back */),
+      .evt_cache_dat_cor_err_o(dat_cor_err),
       .evt_scrub_complete_o   (  /* unused */),
       .evt_uncached_req_o     (  /* unused */),
       .evt_cmo_req_o          (  /* unused */),
