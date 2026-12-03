@@ -30,13 +30,11 @@ pipeline {
                           }
                       fi
                       . /local/ecad/xilinx/Vivado/2020.1/settings64.sh
-                      # Both flavours are built with ECC on the data cache, the instruction cache
-                      # and (CHERI) the tag caches.
-                      sed "s/\\(ConfigRVZcheri.*\\) = 1/\\1 = 0/" core/include/cv64a6_imafdczcheri_sv39_hpdcache_wb_ecc_config_pkg.sv > core/include/cv64a6_imafdczNOcheri_sv39_hpdcache_wb_ecc_config_pkg.sv
-                      sed -i -E 's/ConfigDataUserEn = 1/ConfigDataUserEn = 0/' core/include/cv64a6_imafdczNOcheri_sv39_hpdcache_wb_ecc_config_pkg.sv
-                      export target="cv64a6_imafdczNOcheri_sv39_hpdcache_wb_ecc"
+                      sed "s/\\(ConfigRVZcheri.*\\) = 1/\\1 = 0/" core/include/cv64a6_imafdczcheri_sv39_hpdcache_wb_config_pkg.sv > core/include/cv64a6_imafdczNOcheri_sv39_hpdcache_wb_config_pkg.sv
+                      sed -i -E 's/ConfigDataUserEn = 1/ConfigDataUserEn = 0/' core/include/cv64a6_imafdczNOcheri_sv39_hpdcache_wb_config_pkg.sv
+                      export target="cv64a6_imafdczNOcheri_sv39_hpdcache_wb"
                       if [ "$flavour" = "CHERI" ]; then
-                        export target="cv64a6_imafdczcheri_sv39_hpdcache_wb_ecc"
+                        export target="cv64a6_imafdczcheri_sv39_hpdcache_wb"
                       fi
                       make fpga
                    '''
