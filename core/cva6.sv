@@ -1322,7 +1322,7 @@ module cva6
   // Trigger module: an AMO or lr returns its value when it commits, on port 0
   assign sdtrig_amo_valid = CVA6Cfg.RVA && amo_resp.ack &&
       ariane_pkg::is_amo(commit_instr_id_commit[0].op) &&
-      !(commit_instr_id_commit[0].op inside {AMO_SCW, AMO_SCD});
+      !ariane_pkg::is_amo_sc(commit_instr_id_commit[0].op);
 
   csr_regfile #(
       .CVA6Cfg           (CVA6Cfg),
