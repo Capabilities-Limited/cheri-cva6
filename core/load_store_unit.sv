@@ -304,9 +304,9 @@ module load_store_unit
     assign sdtrig_lsu_vaddr_o = lsu_ctrl.vaddr;
     assign sdtrig_lsu_data_o = lsu_ctrl.data[CVA6Cfg.XLEN-1:0];
     assign sdtrig_lsu_is_load_o = (lsu_ctrl.fu == LOAD) ||
-        (CVA6Cfg.RVA && is_amo(lsu_ctrl.operation) && !(lsu_ctrl.operation inside {AMO_SCW, AMO_SCD}));
+        (CVA6Cfg.RVA && is_amo(lsu_ctrl.operation) && !is_amo_sc(lsu_ctrl.operation));
     assign sdtrig_lsu_is_store_o = (lsu_ctrl.fu == STORE) &&
-        !(CVA6Cfg.RVA && lsu_ctrl.operation inside {AMO_LRW, AMO_LRD});
+        !(CVA6Cfg.RVA && lsu_ctrl.operation inside {[AMO_LRB : AMO_LRY]});
     assign pre_mmu_exception = sdtrig_lsu_ex_i.valid ? sdtrig_lsu_ex_i :
         cheri_exception.valid ? cheri_exception : misaligned_exception;
   end else begin : gen_no_sdtrig_lsu
