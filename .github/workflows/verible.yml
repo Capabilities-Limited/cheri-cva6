@@ -4,7 +4,7 @@
 
 name: Verible
 on:
-  pull_request_target:
+  pull_request:
 
 jobs:
   format:
@@ -15,8 +15,6 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v3
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
       - uses: chipsalliance/verible-formatter-action@main
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
