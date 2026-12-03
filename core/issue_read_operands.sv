@@ -740,7 +740,7 @@ module issue_read_operands
           forward_rs2[0] = 1'b0;
           stall_rs2[0]   = 1'b0;
         end
-        if (OPERANDS_PER_INSTR == 3 && ~x_issue_resp_i.register_read[2]) begin
+        if (OPERANDS_PER_INSTR == 3 && ~x_issue_resp_i.register_read[OPERANDS_PER_INSTR-1]) begin
           forward_rs3[0] = 1'b0;
           stall_rs3[0]   = 1'b0;
         end
