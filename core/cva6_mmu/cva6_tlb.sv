@@ -154,7 +154,11 @@ module cva6_tlb
         // Identify `vpage_match` (matching page type) and deduce `vaddr_level` match (hit at all level on the virtual addr to be flushed
         // and matching page type).
         for (z_gen = 0; z_gen < HYP_EXT + 1; z_gen++) begin
-          assign vpage_match      [i_gen][z_gen][x_gen] = x_gen == 0 ? 1 : tags_q[i_gen].is_page[CVA6Cfg.PtLevels-1-x_gen][z_gen];
+          if (x_gen == 0) begin : gen_vpage_match_0
+            assign vpage_match[i_gen][z_gen][x_gen] = 1'b1;
+          end else begin : gen_vpage_match_other
+            assign vpage_match[i_gen][z_gen][x_gen] = tags_q[i_gen].is_page[CVA6Cfg.PtLevels-1-x_gen][z_gen];
+          end
           assign vaddr_level_match[i_gen][z_gen][x_gen] = &vaddr_vpn_match[i_gen][z_gen][CVA6Cfg.PtLevels-1:x_gen] && vpage_match[i_gen][z_gen][x_gen];
         end
 
