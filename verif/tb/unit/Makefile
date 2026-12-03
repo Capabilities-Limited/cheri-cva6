@@ -18,12 +18,7 @@ TESTS := $(patsubst %.sv,%,$(notdir $(wildcard *_test.sv)))
 
 all: $(TESTS)
 
-trigger_loadaddr_test:
-	mkdir -p $(BUILD_ROOT)
-	$(VERILATOR) --binary --assert --timing -Wno-fatal -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-MULTIDRIVEN --top-module $@ --Mdir $(BUILD_ROOT)/$@ $(TM_SRCS) $@.sv
-	$(BUILD_ROOT)/$@/V$@
-
-trigger_dmode_test:
+trigger_module_test:
 	mkdir -p $(BUILD_ROOT)
 	$(VERILATOR) --binary --assert --timing -Wno-fatal -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -Wno-MULTIDRIVEN --top-module $@ --Mdir $(BUILD_ROOT)/$@ $(TM_SRCS) $@.sv
 	$(BUILD_ROOT)/$@/V$@

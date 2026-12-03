@@ -1,5 +1,6 @@
 // Copyright 2026 10x Engineers
 // Copyright 2026 Thales DIS design services SAS
+// Copyright 2026 Capabilities Limited
 //
 // Licensed under the Solderpad Hardware Licence, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -8,6 +9,28 @@
 //
 // Original Author: Munail Waqar - 10x Engineers
 // Contributors : Mounsaf YOUSFI - Thales DIS
+//
+// Sdtrig trigger module.
+//
+// mcontrol6 triggers are matched where the value they compare is known:
+//   - execute address/data: on each issue port, as the instruction is decoded
+//   - load/store address and store data: on the request the LSU presents to
+//     the MMU, as a pre-translation exception
+//   - load data: on the load result, and on the value an AMO or lr returns
+// A match never changes the state of the trigger module. It returns an
+// exception that travels with its instruction: a "before" match is a valid
+// exception, a load data match is a "timing" exception that the commit stage
+// takes once the load has retired. Both name the triggers that matched in
+// sdtrig_hit. Only when the commit stage takes that exception (ex_i) does the
+// module set the hit bits. A match on a wrong-path instruction is flushed with
+// it and leaves no trace.
+//
+// The chain of a group of mcontrol6 triggers is resolved on the operation a
+// match point looks at: all the triggers of the chain must match the same
+// instruction or access, at the same match point.
+//
+// icount, etrigger and itrigger watch the instructions and traps that the
+// commit stage retires and take their action through it.
 
 module trigger_module
   import ariane_pkg::*;
@@ -18,23 +41,17 @@ module trigger_module
 ) (
     input logic clk_i,
     input logic rst_ni,
-    input logic [CVA6Cfg.NrCommitPorts-1:0] commit_ack_i,
-    input exception_t ex_i,
-    input riscv::priv_lvl_t priv_lvl_i,
-    input logic debug_mode_i,
-    input logic mret_i,
-    input logic sret_i,
-    input logic [13:0] instr_count_d,
-    input logic [13:0] instr_count_q,
-    input logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_inputs_vaddr_i,
-    input logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_inputs_data_i,
-    input logic sdtrig_lsu_inputs_fu_i,
-    input logic sdtrig_lsu_inputs_valid_i,
-    input logic [CVA6Cfg.XLEN-1:0] sdtrig_load_data_i,
-    input logic sdtrig_load_valid_i,
 
+    // State of the hart
+    input riscv::priv_lvl_t priv_lvl_i,
+    input logic v_i,
+    input logic debug_mode_i,
+    input logic mstatus_mie_i,
+    input logic mstatus_sie_i,
+    input logic medeleg_breakpoint_i,
     input logic [CVA6Cfg.XLEN-1:0] scontext_i,
 
+    // CSR access
     input logic [CVA6Cfg.XLEN-1:0] tdata1_i,
     input logic [CVA6Cfg.XLEN-1:0] tdata2_i,
     input logic [CVA6Cfg.XLEN-1:0] tdata3_i,
@@ -43,42 +60,57 @@ module trigger_module
     input logic tdata1_we,
     input logic tdata2_we,
     input logic tdata3_we,
-
     output logic [CVA6Cfg.XLEN-1:0] tselect_o,
     output logic [CVA6Cfg.XLEN-1:0] tdata1_o,
     output logic [CVA6Cfg.XLEN-1:0] tdata2_o,
     output logic [CVA6Cfg.XLEN-1:0] tdata3_o,
+    // A trigger CSR changed: the instructions already matched must be refetched
     output logic flush_o,
 
-    input logic [CVA6Cfg.XLEN-1:0] mepc_i,
-    input logic [CVA6Cfg.XLEN-1:0] mcause_i,
-    input logic [CVA6Cfg.XLEN-1:0] mtval_i,
-    output logic etrigger_context_saved_valid_o,
-    output logic [CVA6Cfg.XLEN-1:0] etrigger_context_mepc_o,
-    output logic [CVA6Cfg.XLEN-1:0] etrigger_context_mcause_o,
-    output logic [CVA6Cfg.XLEN-1:0] etrigger_context_mtval_o,
+    // Execute match point, one per issue port
+    input logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.VLEN-1:0] exec_pc_i,
+    input logic [CVA6Cfg.NrIssuePorts-1:0][31:0] exec_instr_i,
+    // The instruction bits are known: the fetch did not fault
+    input logic [CVA6Cfg.NrIssuePorts-1:0] exec_instr_valid_i,
+    output exception_t [CVA6Cfg.NrIssuePorts-1:0] exec_ex_o,
 
-    input logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.VLEN-1:0] fetch_sdtrig_pc_i,
-    input logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.XLEN-1:0] fetch_sdtrig_instr_i,
-    output logic [CVA6Cfg.XLEN-1:0] sdtrig_decoder_action_o[CVA6Cfg.NrIssuePorts],
+    // Load/store address and store data match point
+    input logic lsu_valid_i,
+    input logic [CVA6Cfg.VLEN-1:0] lsu_vaddr_i,
+    input logic [CVA6Cfg.XLEN-1:0] lsu_data_i,
+    input logic lsu_is_load_i,
+    input logic lsu_is_store_i,
+    output exception_t lsu_ex_o,
 
-    output logic sdtrig_load_stall_o,
-    output logic sdtrig_load_cancel_o,
-    output logic [CVA6Cfg.XLEN-1:0] sdtrig_load_action_o,
-    output logic sdtrig_store_stall_o,
-    output logic [CVA6Cfg.XLEN-1:0] sdtrig_store_action_o,
+    // Load data match point: the result of a load
+    input logic ld_valid_i,
+    input logic [CVA6Cfg.XLEN-1:0] ld_data_i,
+    output exception_t ld_ex_o,
+    // Load data match point: the value an AMO or lr returns at commit
+    input logic amo_valid_i,
+    input logic [CVA6Cfg.XLEN-1:0] amo_data_i,
+    output exception_t amo_ex_o,
 
+    // Commit stage
+    input logic [CVA6Cfg.NrCommitPorts-1:0] commit_ack_i,
+    // The exception or interrupt the hart takes in this cycle
+    input exception_t ex_i,
     output logic sdtrig_commit_std_exception_valid_o,
     output logic sdtrig_commit_icount_valid_o,
     output logic [CVA6Cfg.XLEN-1:0] sdtrig_commit_action_o,
-    output logic [$clog2(CVA6Cfg.NrCommitPorts)-1:0] sdtrig_commit_icount_nr_instr_o
+    output logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(
+CVA6Cfg.NrCommitPorts
+) : 1)-1:0] sdtrig_commit_icount_nr_instr_o
 );
+
+  localparam int unsigned NrTriggers = CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1;
+  localparam int unsigned TselectW = NrTriggers > 1 ? $clog2(NrTriggers) : 1;
 
   function automatic logic std_match(input logic [CVA6Cfg.XLEN-1:0] tdata2_ref,
                                      input logic [CVA6Cfg.XLEN-1:0] comp_val,
                                      input logic [3:0] match_type);
-    logic match = 0;
-
+    logic match;
+    match = 1'b0;
     unique case (match_type)
       4'd0:
       if (CVA6Cfg.SdtrigSupportedMatch[0])  // equal
@@ -86,17 +118,17 @@ module trigger_module
 
       4'd1:
       if (CVA6Cfg.SdtrigSupportedMatch[1]) begin  //napot
-        if (CVA6Cfg.IS_XLEN32) match = (napot_match32(tdata2_ref, comp_val));
-        else if (CVA6Cfg.IS_XLEN64) match = (napot_match64(tdata2_ref, comp_val));
+        if (CVA6Cfg.IS_XLEN32) match = (napot_match32(32'(tdata2_ref), 32'(comp_val)));
+        else if (CVA6Cfg.IS_XLEN64) match = (napot_match64(64'(tdata2_ref), 64'(comp_val)));
       end
 
       4'd2:
       if (CVA6Cfg.SdtrigSupportedMatch[2])  //greater or equal than
-        match = (tdata2_ref[CVA6Cfg.XLEN-1:0] >= comp_val);
+        match = (comp_val >= tdata2_ref);
 
       4'd3:
-      if (CVA6Cfg.SdtrigSupportedMatch[3])  //lower than 
-        match = (tdata2_ref[CVA6Cfg.XLEN-1:0] < comp_val);
+      if (CVA6Cfg.SdtrigSupportedMatch[3])  //lower than
+        match = (comp_val < tdata2_ref);
 
       4'd4:
       if (CVA6Cfg.SdtrigSupportedMatch[4])  //mask low
@@ -108,12 +140,12 @@ module trigger_module
 
       4'd8:
       if (CVA6Cfg.SdtrigSupportedMatch[6])  //not equal
-        match = (tdata2_ref[CVA6Cfg.XLEN-1:0] != comp_val);
+        match = (tdata2_ref != comp_val);
 
       4'd9:
       if (CVA6Cfg.SdtrigSupportedMatch[7]) begin  //not napot
-        if (CVA6Cfg.IS_XLEN32) match = !(napot_match32(tdata2_ref, comp_val));
-        else if (CVA6Cfg.IS_XLEN64) match = !(napot_match64(tdata2_ref, comp_val));
+        if (CVA6Cfg.IS_XLEN32) match = !(napot_match32(32'(tdata2_ref), 32'(comp_val)));
+        else if (CVA6Cfg.IS_XLEN64) match = !(napot_match64(64'(tdata2_ref), 64'(comp_val)));
       end
 
       4'd12:
@@ -124,702 +156,449 @@ module trigger_module
       if (CVA6Cfg.SdtrigSupportedMatch[9])  //not mask high
         match = !((tdata2_ref[CVA6Cfg.XLEN-1:(CVA6Cfg.XLEN)/2] & comp_val[CVA6Cfg.XLEN-1:(CVA6Cfg.XLEN)/2]) == tdata2_ref[(CVA6Cfg.XLEN)/2-1:0]);
 
-      default: match = '0;
+      default: match = 1'b0;
     endcase
-
     return match;
   endfunction
 
-  typedef struct packed {
-    logic valid;
-    logic [CVA6Cfg.XLEN-1:0] action;
-  } fire_req_t;
+  // tdata1 is WARL. action=1 (enter Debug Mode) is legal only with dmode=1.
+  // The actions that are not supported become 0 (breakpoint exception).
+  function automatic logic [5:0] legal_action(input logic [5:0] action, input logic dmode);
+    return (CVA6Cfg.SdtrigSupportedActions[1] && dmode && action == 6'd1) ? 6'd1 : 6'd0;
+  endfunction
 
-  // Trigger Module Helpers
-  logic
-      trigger_chain_vector_d[CVA6Cfg.SdtrigNrTriggers],
-      trigger_chain_vector_q[CVA6Cfg.SdtrigNrTriggers];
-  logic [14:0] instr_count_offset;
-  logic [14:0] icount_diff;
-  logic matchEA, matchED, matchSX, matchLA, matchLD;
-  //EA = Match Control 6 Exec Address; ED = MC6 Exec Data; SX = MC6 Store (both addr. and data);...
-  fire_req_t
-      fire_req_EA[CVA6Cfg.NrIssuePorts],
-      fire_req_ED[CVA6Cfg.NrIssuePorts],
-      fire_req_SX,
-      fire_req_LA,
-      fire_req_LD,
-      fire_req_Icount,
-      fire_req_Etrigger,
-      fire_req_Itrigger;
-  logic [$clog2(CVA6Cfg.SdtrigNrTriggers)-1:0] previous_trigg_i;
+  // mcontrol6 match is WARL: a match the configuration does not support reads back as 0 (equal).
+  function automatic logic [3:0] legal_match(input logic [3:0] match_type);
+    logic supported;
+    unique case (match_type)
+      4'd0: supported = CVA6Cfg.SdtrigSupportedMatch[0];
+      4'd1: supported = CVA6Cfg.SdtrigSupportedMatch[1];
+      4'd2: supported = CVA6Cfg.SdtrigSupportedMatch[2];
+      4'd3: supported = CVA6Cfg.SdtrigSupportedMatch[3];
+      4'd4: supported = CVA6Cfg.SdtrigSupportedMatch[4];
+      4'd5: supported = CVA6Cfg.SdtrigSupportedMatch[5];
+      4'd8: supported = CVA6Cfg.SdtrigSupportedMatch[6];
+      4'd9: supported = CVA6Cfg.SdtrigSupportedMatch[7];
+      4'd12: supported = CVA6Cfg.SdtrigSupportedMatch[8];
+      4'd13: supported = CVA6Cfg.SdtrigSupportedMatch[9];
+      default: supported = 1'b0;
+    endcase
+    return supported ? match_type : 4'd0;
+  endfunction
+
+  // Bit "code" of tdata2 selects the trap with this code. The codes from XLEN up are not selected.
+  function automatic logic cause_selected(input logic [CVA6Cfg.XLEN-1:0] tdata2,
+                                          input logic [CVA6Cfg.XLEN-1:0] cause);
+    return (cause[CVA6Cfg.XLEN-2:$clog2(CVA6Cfg.XLEN)] == '0) &&
+        tdata2[cause[$clog2(CVA6Cfg.XLEN)-1:0]];
+  endfunction
+
+  // A trigger fires in the privilege mode the current one maps to: M, S/HS or
+  // U outside virtualization, VS or VU (vs, vu) when the hart is virtualized.
+  function automatic logic mode_match(logic m, logic s, logic u, logic vs, logic vu);
+    unique case (priv_lvl_i)
+      riscv::PRIV_LVL_M: return m;
+      riscv::PRIV_LVL_S: return (CVA6Cfg.RVH && v_i) ? vs : s;
+      riscv::PRIV_LVL_U: return (CVA6Cfg.RVH && v_i) ? vu : u;
+      default: return 1'b0;
+    endcase
+  endfunction
+
+  logic [TselectW-1:0] tselect_q, tselect_d;
+  logic [3:0] trigger_type_q[NrTriggers], trigger_type_d[NrTriggers];
+  logic [CVA6Cfg.XLEN-1:0] tdata2_q[NrTriggers], tdata2_d[NrTriggers];
+  trigger_32_tdata1_type trigger_32_tdata1_q[NrTriggers], trigger_32_tdata1_d[NrTriggers];
+  textra32_tdata3_t textra32_tdata3_q[NrTriggers], textra32_tdata3_d[NrTriggers];
+  textra64_tdata3_t textra64_tdata3_q[NrTriggers], textra64_tdata3_d[NrTriggers];
+
   logic sdtrig_commit_icount_valid_d;
   logic [CVA6Cfg.XLEN-1:0] sdtrig_commit_action_d;
-  logic [CVA6Cfg.XLEN-1:0] sdtrig_load_action_d, sdtrig_load_action_q;
-  logic [$clog2(CVA6Cfg.NrCommitPorts)-1:0] sdtrig_commit_icount_nr_instr_d;
-  logic e_matched_q, e_matched_d;
-  logic
-      sdtrig_commit_std_exception_valid_q,
-      sdtrig_commit_std_exception_valid_d,
-      sdtrig_load_stall_s,
-      sdtrig_load_cancel_d,
-      sdtrig_load_cancel_q;
-  logic etrigger_context_saved_valid_q, etrigger_context_saved_valid_d;
-  logic [CVA6Cfg.XLEN-1:0] etrigger_context_mepc_q, etrigger_context_mepc_d;
-  logic [CVA6Cfg.XLEN-1:0] etrigger_context_mcause_q, etrigger_context_mcause_d;
-  logic [CVA6Cfg.XLEN-1:0] etrigger_context_mtval_q, etrigger_context_mtval_d;
-  logic in_trap_handler_d, in_trap_handler_q;
-  logic mret_reg_q, mret_reg_d;
+  logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(
+CVA6Cfg.NrCommitPorts
+) : 1)-1:0] sdtrig_commit_icount_nr_instr_d;
+  logic [NrTriggers-1:0] e_matched_q, e_matched_d;
+  logic sdtrig_commit_std_exception_valid_q, sdtrig_commit_std_exception_valid_d;
+  logic fire_icount, fire_e;
+  logic [CVA6Cfg.XLEN-1:0] action_icount, action_e;
 
-  logic [$clog2(CVA6Cfg.SdtrigNrTriggers)-1:0] tselect_q, tselect_d;
-  logic [3:0] trigger_type_q[CVA6Cfg.SdtrigNrTriggers], trigger_type_d[CVA6Cfg.SdtrigNrTriggers];
-  logic [CVA6Cfg.SdtrigNrTriggers-1:0] priv_match, scontext_match;
-  logic [CVA6Cfg.XLEN-1:0] tdata2_q[CVA6Cfg.SdtrigNrTriggers], tdata2_d[CVA6Cfg.SdtrigNrTriggers];
-  trigger_32_tdata1_type
-      trigger_32_tdata1_q[CVA6Cfg.SdtrigNrTriggers], trigger_32_tdata1_d[CVA6Cfg.SdtrigNrTriggers];
-  textra32_tdata3_t
-      textra32_tdata3_q[CVA6Cfg.SdtrigNrTriggers], textra32_tdata3_d[CVA6Cfg.SdtrigNrTriggers];
-  textra64_tdata3_t
-      textra64_tdata3_q[CVA6Cfg.SdtrigNrTriggers], textra64_tdata3_d[CVA6Cfg.SdtrigNrTriggers];
+  // A trap is taken. A Debug Mode entry is not a trap. An exception in Debug Mode is not a trap.
+  logic trap_taken;
+  assign trap_taken = ex_i.valid && !debug_mode_i && !(ex_i.cause inside {riscv::DEBUG_REQUEST, riscv::DEBUG_TRIGGER});
 
-  for (genvar i = 0; i < CVA6Cfg.SdtrigNrTriggers; i++) begin
-    if (!CVA6Cfg.SdtrigSupportTextra) begin
-      assign textra32_tdata3_d[i] = '0;
-      assign textra64_tdata3_d[i] = '0;
-      assign textra32_tdata3_q[i] = '0;
-      assign textra64_tdata3_q[i] = '0;
+  // A write with dmode=0 must not set chain when the next trigger has dmode=1:
+  // chain would change the match of a trigger that belongs to the debugger.
+  logic next_dmode;
+  assign next_dmode = (32'(tselect_q) < NrTriggers - 1) &&
+      trigger_32_tdata1_q[TselectW'(32'(tselect_q) + 1)].tdata1_type[27];
+  // chain is writable only with chaining support, and not on the last trigger, which has no next
+  logic chain_legal;
+  assign chain_legal = CVA6Cfg.SdtrigTriggerChaining && (32'(tselect_q) < NrTriggers - 1);
+
+  // A trigger with action=0 does not match or fire in M-mode while MIE=0, and in S-mode while
+  // SIE=0 when the breakpoint exceptions go to S-mode (first solution of Native Triggers)
+  logic native_allowed;
+  assign native_allowed = !(priv_lvl_i == riscv::PRIV_LVL_M && !mstatus_mie_i) &&
+                          !(priv_lvl_i == riscv::PRIV_LVL_S && medeleg_breakpoint_i && !mstatus_sie_i);
+
+  // Context match (textra), in all modes
+  logic [NrTriggers-1:0] scontext_match;
+  always_comb begin : context_match
+    for (int i = 0; i < NrTriggers; i++) begin
+      scontext_match[i] = 1'b1;
+      if (CVA6Cfg.SdtrigSupportTextra) begin
+        if (CVA6Cfg.IS_XLEN32)
+          scontext_match[i] = match_scontext32(
+              scontext_i[31:0],
+              textra32_tdata3_q[i].sselect,
+              textra32_tdata3_q[i].sbytemask,
+              textra32_tdata3_q[i].svalue,
+              1'b0
+          );
+        else
+          scontext_match[i] = match_scontext64(
+              scontext_i[31:0],
+              textra64_tdata3_q[i].sselect,
+              textra64_tdata3_q[i].sbytemask,
+              textra64_tdata3_q[i].svalue,
+              1'b1
+          );
+      end
     end
   end
 
-  logic [CVA6Cfg.NrIssuePorts-1:0] fire_req_EA_valid, fire_req_ED_valid;
-  logic [CVA6Cfg.XLEN-1:0]
-      fire_req_EA_action[CVA6Cfg.NrIssuePorts], fire_req_ED_action[CVA6Cfg.NrIssuePorts];
-
-  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-    assign fire_req_EA_valid[i]  = fire_req_EA[i].valid;
-    assign fire_req_ED_valid[i]  = fire_req_ED[i].valid;
-    assign fire_req_EA_action[i] = fire_req_EA[i].action;
-    assign fire_req_ED_action[i] = fire_req_ED[i].action;
-  end
-
-  assign instr_count_offset = (CVA6Cfg.SdtrigIcount) ? instr_count_d - instr_count_q : '0;
-
-  always_comb begin : in_trap
-    if (CVA6Cfg.SdtrigIcount) begin
-      in_trap_handler_d = in_trap_handler_q;
-      if (ex_i.valid || etrigger_context_saved_valid_q) in_trap_handler_d = 1'b1;
-      else if (mret_i) in_trap_handler_d = 1'b0;
+  // ---------------------------------------------------------------------------
+  // mcontrol6 match points
+  // ---------------------------------------------------------------------------
+  // An mcontrol6 trigger that can match in the current state of the hart
+  logic [NrTriggers-1:0] mc6_enabled, mc6_chain, mc6_dbg;
+  always_comb begin : mcontrol6_enabled
+    for (int i = 0; i < NrTriggers; i++) begin
+      mc6_enabled[i] = CVA6Cfg.Sdtrig && CVA6Cfg.SdtrigMcontrol6 && i < CVA6Cfg.SdtrigNrTriggers &&
+          trigger_type_q[i] == 4'd6 && !debug_mode_i && scontext_match[i] &&
+          mode_match(
+          trigger_32_tdata1_q[i].mc6_type.m,
+          trigger_32_tdata1_q[i].mc6_type.s,
+          trigger_32_tdata1_q[i].mc6_type.u,
+          trigger_32_tdata1_q[i].mc6_type.vs,
+          trigger_32_tdata1_q[i].mc6_type.vu
+      ) && (trigger_32_tdata1_q[i].mc6_type.action != '0 || native_allowed);
+      mc6_chain[i] = CVA6Cfg.SdtrigTriggerChaining && trigger_32_tdata1_q[i].mc6_type.chain;
+      mc6_dbg[i] = CVA6Cfg.DebugEn && CVA6Cfg.SdtrigSupportedActions[1] &&
+          trigger_32_tdata1_q[i].mc6_type.action == 4'd1;
     end
   end
 
-  // Trigger CSRs write/update logic
+  // Turn the matches of one match point into the exception of its instruction.
+  // A group of chained triggers fires when every trigger of the group matched.
+  // The action of the last trigger of the group is taken. When groups with both
+  // actions fire, Debug Mode entry wins, and only the groups that enter Debug
+  // Mode report a hit.
+  function automatic exception_t resolve(input logic [NrTriggers-1:0] matched,
+                                         input logic [CVA6Cfg.XLEN-1:0] tval,
+                                         input logic timing);
+    exception_t ex;
+    logic [NrTriggers-1:0] group, hit_bp, hit_dbg;
+    logic group_matched;
+    ex = '0;
+    group = '0;
+    hit_bp = '0;
+    hit_dbg = '0;
+    group_matched = 1'b1;
+    for (int i = 0; i < NrTriggers; i++) begin
+      if (trigger_type_q[i] == 4'd6) begin
+        group[i] = 1'b1;
+        group_matched &= matched[i];
+        if (!mc6_chain[i]) begin
+          if (group_matched) begin
+            if (mc6_dbg[i]) hit_dbg |= group;
+            else hit_bp |= group;
+          end
+          group = '0;
+          group_matched = 1'b1;
+        end
+      end else begin
+        // Only mcontrol6 triggers chain: the group is broken
+        group = '0;
+        group_matched = 1'b1;
+      end
+    end
+    if (hit_dbg != '0) begin
+      ex.cause = riscv::DEBUG_TRIGGER;
+      ex.sdtrig_hit = $bits(ex.sdtrig_hit)'(hit_dbg);
+    end else if (hit_bp != '0) begin
+      ex.cause = riscv::BREAKPOINT;
+      ex.sdtrig_hit = $bits(ex.sdtrig_hit)'(hit_bp);
+    end
+    // A "before" match is an exception of its instruction. A load data match
+    // breaks after its instruction: the commit stage takes it on the next one.
+    ex.valid  = !timing && (hit_dbg != '0 || hit_bp != '0);
+    ex.timing = timing && (hit_dbg != '0 || hit_bp != '0);
+    ex.tval   = CVA6Cfg.TvalEn ? tval : '0;
+    return ex;
+  endfunction
+
+  // Execute: instruction address (select=0) and instruction data (select=1)
+  always_comb begin : execute_match
+    for (int n = 0; n < CVA6Cfg.NrIssuePorts; n++) begin
+      logic [NrTriggers-1:0] matched;
+      for (int i = 0; i < NrTriggers; i++) begin
+        matched[i] = 1'b0;
+        if (mc6_enabled[i] && trigger_32_tdata1_q[i].mc6_type.execute) begin
+          if (!trigger_32_tdata1_q[i].mc6_type.select)
+            matched[i] = CVA6Cfg.SdtrigMcontrol6ExecAddr && std_match(
+                tdata2_q[i], CVA6Cfg.XLEN'(exec_pc_i[n]), trigger_32_tdata1_q[i].mc6_type.match
+            );
+          else
+            matched[i] = CVA6Cfg.SdtrigMcontrol6ExecData && exec_instr_valid_i[n] && std_match(
+                tdata2_q[i], CVA6Cfg.XLEN'(exec_instr_i[n]), trigger_32_tdata1_q[i].mc6_type.match
+            );
+        end
+      end
+      exec_ex_o[n] = resolve(matched, CVA6Cfg.XLEN'(exec_pc_i[n]), 1'b0);
+    end
+  end
+
+  // Load/store address (select=0) and store data (select=1). An AMO is a load
+  // and a store, lr is a load and sc a store.
+  always_comb begin : lsu_match
+    logic [NrTriggers-1:0] matched;
+    for (int i = 0; i < NrTriggers; i++) begin
+      matched[i] = 1'b0;
+      if (mc6_enabled[i] && lsu_valid_i) begin
+        if (!trigger_32_tdata1_q[i].mc6_type.select) begin
+          if (CVA6Cfg.SdtrigMcontrol6LoadAddr && trigger_32_tdata1_q[i].mc6_type.load && lsu_is_load_i)
+            matched[i] |= std_match(
+                tdata2_q[i], CVA6Cfg.XLEN'(lsu_vaddr_i), trigger_32_tdata1_q[i].mc6_type.match
+            );
+          if (CVA6Cfg.SdtrigMcontrol6Store && trigger_32_tdata1_q[i].mc6_type.store && lsu_is_store_i)
+            matched[i] |= std_match(
+                tdata2_q[i], CVA6Cfg.XLEN'(lsu_vaddr_i), trigger_32_tdata1_q[i].mc6_type.match
+            );
+        end else begin
+          if (CVA6Cfg.SdtrigMcontrol6Store && trigger_32_tdata1_q[i].mc6_type.store && lsu_is_store_i)
+            matched[i] = std_match(tdata2_q[i], lsu_data_i, trigger_32_tdata1_q[i].mc6_type.match);
+        end
+      end
+    end
+    lsu_ex_o = resolve(matched, CVA6Cfg.XLEN'(lsu_vaddr_i), 1'b0);
+  end
+
+  // Load data (select=1): the break is taken after the load
+  function automatic exception_t load_data_match(input logic valid,
+                                                 input logic [CVA6Cfg.XLEN-1:0] data);
+    logic [NrTriggers-1:0] matched;
+    for (int i = 0; i < NrTriggers; i++) begin
+      matched[i] = CVA6Cfg.SdtrigMcontrol6LoadData && valid && mc6_enabled[i] &&
+          trigger_32_tdata1_q[i].mc6_type.load && trigger_32_tdata1_q[i].mc6_type.select &&
+          std_match(tdata2_q[i], data, trigger_32_tdata1_q[i].mc6_type.match);
+    end
+    return resolve(matched, '0, 1'b1);
+  endfunction
+
+  assign ld_ex_o  = load_data_match(ld_valid_i, ld_data_i);
+  assign amo_ex_o = load_data_match(amo_valid_i, amo_data_i);
+
+  // mcontrol6 hit: the commit stage takes the exception of a match
+  logic mc6_fired;
+  assign mc6_fired = ex_i.valid && !debug_mode_i &&
+      ex_i.cause inside {riscv::BREAKPOINT, riscv::DEBUG_TRIGGER};
+  // The commit stage takes the action of icount, etrigger or itrigger. It gives
+  // way only to the break of a load data trigger, which names its triggers.
+  logic commit_action_taken;
+  assign commit_action_taken = ex_i.valid && ex_i.sdtrig_hit == '0;
+
+  // icount matches on each instruction that retires, or on the trap that is taken
+  logic [$clog2(CVA6Cfg.NrCommitPorts+1)-1:0] icount_events;
+  always_comb begin : icount_match_events
+    icount_events = '0;
+    if (trap_taken) icount_events = 1;
+    else if (!ex_i.valid && !debug_mode_i)
+      for (int p = 0; p < CVA6Cfg.NrCommitPorts; p++) icount_events += commit_ack_i[p];
+  end
+
+  // 64-bit views of the CSR write data: the RV64 write branch reads bits above
+  // 31, which only exist with XLEN=64.
+  logic [63:0] tdata1_w, tdata3_w;
+  assign tdata1_w = 64'(tdata1_i);
+  assign tdata3_w = 64'(tdata3_i);
+
   always_comb begin : write_path
-    // defaults
-    if (CVA6Cfg.SdtrigSupportTextra && CVA6Cfg.IS_XLEN32) textra32_tdata3_d = textra32_tdata3_q;
-    if (CVA6Cfg.SdtrigSupportTextra && CVA6Cfg.IS_XLEN64) textra64_tdata3_d = textra64_tdata3_q;
+    logic ic_enabled, e_enabled, e_is_itrigger, e_dbg;
+    ic_enabled = 1'b0;
+    e_enabled = 1'b0;
+    e_is_itrigger = 1'b0;
+    e_dbg = 1'b0;
+    // defaults: tdata3 is tied to zero without textra support
+    for (int i = 0; i < NrTriggers; i++) begin
+      textra32_tdata3_d[i] = (CVA6Cfg.SdtrigSupportTextra && CVA6Cfg.IS_XLEN32) ? textra32_tdata3_q[i] : '0;
+      textra64_tdata3_d[i] = (CVA6Cfg.SdtrigSupportTextra && CVA6Cfg.IS_XLEN64) ? textra64_tdata3_q[i] : '0;
+    end
 
     trigger_type_d = trigger_type_q;
     trigger_32_tdata1_d = trigger_32_tdata1_q;
     tdata2_d = tdata2_q;
     tselect_d = tselect_q;
-    matchEA = 1'b0;
-    matchED = 1'b0;
-    matchSX = 1'b0;
-    matchLA = 1'b0;
-    matchLD = 1'b0;
-    sdtrig_load_cancel_d = 1'b0;
-    sdtrig_load_stall_o = (ex_i.valid) ? 1'b0 : sdtrig_load_stall_s;
-    sdtrig_store_stall_o = 1'b0;
+    flush_o = 1'b0;
+
     sdtrig_commit_icount_valid_d = 1'b0;
     sdtrig_commit_icount_nr_instr_d = '0;
     sdtrig_commit_action_d = '0;
     sdtrig_commit_std_exception_valid_d = 1'b0;
-    sdtrig_load_action_d = sdtrig_load_action_q;
-    sdtrig_load_action_o = sdtrig_load_cancel_q ? sdtrig_load_action_q : '0;
-    sdtrig_store_action_o = '0;
-    flush_o = 1'b0;
-
-    //Break from mcontrol6 from execution is a comb. only signal that
-    //informs decode stage that the currently decoded PC/instr must generate
-    //a breakpoint exception or a debug request
-    for (int i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-      sdtrig_decoder_action_o[i] = '0;
-      fire_req_EA[i].valid = 1'b0;
-      fire_req_EA[i].action = '0;
-      fire_req_ED[i].valid = 1'b0;
-      fire_req_ED[i].action = '0;
-    end
-
-    if (ex_i.valid || !CVA6Cfg.SdtrigTriggerChaining) begin
-      for (int i = 0; i < CVA6Cfg.SdtrigNrTriggers; i++) trigger_chain_vector_d[i] = 1'b0;
-    end else if (CVA6Cfg.SdtrigTriggerChaining) trigger_chain_vector_d = trigger_chain_vector_q;
-
-    previous_trigg_i               = '0;
-
-    //Trigger fire requests reset
-    fire_req_SX.valid              = 1'b0;
-    fire_req_SX.action             = '0;
-    fire_req_LA.valid              = 1'b0;
-    fire_req_LA.action             = '0;
-    fire_req_LD.valid              = 1'b0;
-    fire_req_LD.action             = '0;
-    fire_req_Icount.valid          = 1'b0;
-    fire_req_Icount.action         = '0;
-    fire_req_Etrigger.valid        = 1'b0;
-    fire_req_Etrigger.action       = '0;
-    fire_req_Itrigger.valid        = 1'b0;
-    fire_req_Itrigger.action       = '0;
-
-    etrigger_context_saved_valid_d = (mret_i) ? 1'b0 : etrigger_context_saved_valid_q;
-    etrigger_context_mepc_d        = etrigger_context_mepc_q;
-    etrigger_context_mcause_d      = etrigger_context_mcause_q;
-    etrigger_context_mtval_d       = etrigger_context_mtval_q;
-
-    e_matched_d                    = e_matched_q;
-    mret_reg_d                     = mret_reg_q;
+    fire_icount = 1'b0;
+    action_icount = '0;
+    fire_e = 1'b0;
+    action_e = '0;
+    e_matched_d = e_matched_q;
 
     if (CVA6Cfg.Sdtrig) begin
-      // Triggers Match Logic
-      for (int i = 0; i < CVA6Cfg.SdtrigNrTriggers; i++) begin
-        matchEA = 1'b0;
-        matchED = 1'b0;
-        matchSX = 1'b0;
-        matchLD = 1'b0;
-        matchLA = 1'b0;
-        icount_diff = '0;
+      for (int i = 0; i < NrTriggers; i++) begin
+        // mcontrol6: hit records how the trigger fired. A load data match fires
+        // just after its load (3), the others before their instruction (1).
+        if (CVA6Cfg.SdtrigMcontrol6 && trigger_type_q[i] == 4'd6 && mc6_fired && ex_i.sdtrig_hit[i]) begin
+          trigger_32_tdata1_d[i].mc6_type.hit0 = 1'b1;
+          trigger_32_tdata1_d[i].mc6_type.hit1 = ex_i.timing;
+        end
 
-        if (CVA6Cfg.SdtrigTriggerChaining)
-          previous_trigg_i = CVA6Cfg.SdtrigNrTriggers'((i - 1 + CVA6Cfg.SdtrigNrTriggers) % CVA6Cfg.SdtrigNrTriggers);
-        priv_match[i] = 1'b0;
-        // icount match logic
-        if (trigger_type_d[i] == 4'd3 && CVA6Cfg.SdtrigIcount) begin
-          case(priv_lvl_i) // trigger will only fire if current priv lvl is same as the trigger configuration
-            riscv::PRIV_LVL_M: if (trigger_32_tdata1_d[i].icount_type.m) priv_match[i] = 1'b1;
-            riscv::PRIV_LVL_S: if (trigger_32_tdata1_d[i].icount_type.s) priv_match[i] = 1'b1;
-            riscv::PRIV_LVL_U: if (trigger_32_tdata1_d[i].icount_type.u) priv_match[i] = 1'b1;
-            default: priv_match[i] = 1'b0;
-          endcase
-          // S_MODE context match check
-          if (priv_lvl_i == riscv::PRIV_LVL_S && trigger_32_tdata1_d[i].icount_type.s && CVA6Cfg.SdtrigSupportTextra) begin
-            if (CVA6Cfg.IS_XLEN32) begin
-              scontext_match[i] = match_scontext32(
-                scontext_i,
-                textra32_tdata3_d[i].sselect,
-                textra32_tdata3_d[i].sbytemask,
-                textra32_tdata3_d[i].svalue,
-                1'b0
-              );
+        // icount
+        if (CVA6Cfg.SdtrigIcount && trigger_type_q[i] == 4'd3) begin
+          ic_enabled = scontext_match[i] && mode_match(
+              trigger_32_tdata1_q[i].icount_type.m,
+              trigger_32_tdata1_q[i].icount_type.s,
+              trigger_32_tdata1_q[i].icount_type.u,
+              trigger_32_tdata1_q[i].icount_type.vs,
+              trigger_32_tdata1_q[i].icount_type.vu
+          ) && (trigger_32_tdata1_q[i].icount_type.action != '0 || native_allowed);
+          // A match in a mode where the trigger is enabled decrements count.
+          // pending becomes set when count goes to 0. A write of count=0 does not set it.
+          if (ic_enabled && icount_events != 0 && trigger_32_tdata1_q[i].icount_type.count != 0) begin
+            if (trigger_32_tdata1_q[i].icount_type.count > 14'(icount_events)) begin
+              trigger_32_tdata1_d[i].icount_type.count = trigger_32_tdata1_q[i].icount_type.count - 14'(icount_events);
             end else begin
-              scontext_match[i] = match_scontext64(
-                scontext_i,
-                textra64_tdata3_d[i].sselect,
-                textra64_tdata3_d[i].sbytemask,
-                textra64_tdata3_d[i].svalue,
-                1'b1
-              );
-            end
-            priv_match[i] &= scontext_match[i];
-          end
-          if (!in_trap_handler_q) begin
-            if (!trigger_32_tdata1_d[i].icount_type.pending) begin
-              icount_diff = trigger_32_tdata1_q[i].icount_type.count - instr_count_offset[13:0];
-            end
-            if ((trigger_32_tdata1_q[i].icount_type.count > 0) && instr_count_offset != 0) begin
-              if (icount_diff[14] == 1'b0) begin
-                trigger_32_tdata1_d[i].icount_type.count = icount_diff;
-              end else begin
-                trigger_32_tdata1_d[i].icount_type.count = 'd0;
-              end
+              trigger_32_tdata1_d[i].icount_type.count   = '0;
+              trigger_32_tdata1_d[i].icount_type.pending = 1'b1;
             end
           end
-          if (priv_match[i] && !trigger_32_tdata1_q[i].icount_type.pending && !trigger_32_tdata1_q[i].icount_type.hit) begin
-            if (trigger_32_tdata1_d[i].icount_type.count < CVA6Cfg.NrCommitPorts) begin
-              if (trigger_32_tdata1_d[i].icount_type.count == 0) begin
-                trigger_32_tdata1_d[i].icount_type.pending = 1'b1;
-              end
-              fire_req_Icount.valid = 1'b1;
-              sdtrig_commit_icount_nr_instr_d = trigger_32_tdata1_d[i].icount_type.count;
-              unique case (trigger_32_tdata1_d[i].icount_type.action)
-                6'd0:
-                if (CVA6Cfg.SdtrigSupportedActions[0]) fire_req_Icount.action = riscv::BREAKPOINT;
-                6'd1:
-                if (CVA6Cfg.SdtrigSupportedActions[1])
-                  fire_req_Icount.action = riscv::DEBUG_REQUEST;
-                default: ;
-              endcase
+          // The commit stage takes the trigger action on the next instruction to execute
+          // in an enabled mode (pending), or retires one instruction at a time (count < NrCommitPorts).
+          if (ic_enabled && !debug_mode_i) begin
+            if (trigger_32_tdata1_d[i].icount_type.pending ||
+                trigger_32_tdata1_d[i].icount_type.count != 0 && 32'(trigger_32_tdata1_d[i].icount_type.count) < CVA6Cfg.NrCommitPorts) begin
+              fire_icount = 1'b1;
+              sdtrig_commit_icount_nr_instr_d = trigger_32_tdata1_d[i].icount_type.pending ? '0 :
+                  $bits(sdtrig_commit_icount_nr_instr_d)'(trigger_32_tdata1_d[i].icount_type.count);
+              action_icount = (trigger_32_tdata1_q[i].icount_type.action == 6'd1) ?
+                  riscv::DEBUG_TRIGGER : riscv::BREAKPOINT;
             end
           end
-          if (trigger_32_tdata1_q[i].icount_type.pending && ex_i.valid) begin
+          // The trigger fires when the commit stage takes its action. pending is cleared.
+          if (trigger_32_tdata1_q[i].icount_type.pending && commit_action_taken && sdtrig_commit_icount_valid_o
+              && sdtrig_commit_icount_nr_instr_o == '0) begin
             trigger_32_tdata1_d[i].icount_type.hit = 1'b1;
             trigger_32_tdata1_d[i].icount_type.pending = 1'b0;
-            fire_req_Icount.valid = 1'b0;
-            fire_req_Icount.action = '0;
-          end
-          if (debug_mode_i && trigger_32_tdata1_q[i].icount_type.pending) begin
-            trigger_32_tdata1_d[i].icount_type.pending = 1'b0;
-            trigger_32_tdata1_d[i].icount_type.hit = 1'b1;
-            fire_req_Icount.valid = 1'b0;
-            fire_req_Icount.action = '0;
+            fire_icount = 1'b0;
           end
         end
-        // mcontrol6 match logic
-        if (trigger_type_d[i] == 4'd6 && CVA6Cfg.SdtrigMcontrol6) begin
-          case(priv_lvl_i) // trigger will only fire if current priv lvl is same as the trigger configuration
-            riscv::PRIV_LVL_M: if (trigger_32_tdata1_d[i].mc6_type.m) priv_match[i] = 1'b1;
-            riscv::PRIV_LVL_S: if (trigger_32_tdata1_d[i].mc6_type.s) priv_match[i] = 1'b1;
-            riscv::PRIV_LVL_U: if (trigger_32_tdata1_d[i].mc6_type.u) priv_match[i] = 1'b1;
-            default: priv_match[i] = 1'b0;
-          endcase
-          // S_MODE context match check
-          if (CVA6Cfg.SdtrigSupportTextra && priv_lvl_i == riscv::PRIV_LVL_S && trigger_32_tdata1_d[i].mc6_type.s) begin
-            if (CVA6Cfg.IS_XLEN32) begin
-              scontext_match[i] = match_scontext32(
-                scontext_i,
-                textra32_tdata3_d[i].sselect,
-                textra32_tdata3_d[i].sbytemask,
-                textra32_tdata3_d[i].svalue,
-                1'b0
-              );
-            end else if (CVA6Cfg.IS_XLEN64) begin
-              scontext_match[i] = match_scontext64(
-                scontext_i,
-                textra64_tdata3_d[i].sselect,
-                textra64_tdata3_d[i].sbytemask,
-                textra64_tdata3_d[i].svalue,
-                1'b1
-              );
-            end
-            priv_match[i] &= scontext_match[i];
-          end
 
-          //Execute triggers
-          if ((CVA6Cfg.SdtrigMcontrol6ExecAddr || CVA6Cfg.SdtrigMcontrol6ExecData) && trigger_32_tdata1_d[i].mc6_type.execute) begin
-            for (int n = 0; n < CVA6Cfg.NrIssuePorts; n++) begin
-              //Execute trigger on address
-              if (CVA6Cfg.SdtrigMcontrol6ExecAddr) begin
-                if (!trigger_32_tdata1_d[i].mc6_type.select) begin
-                  matchEA = std_match(
-                    {
-                      {{CVA6Cfg.XLEN - CVA6Cfg.VLEN} {1'b0}}, tdata2_d[i][CVA6Cfg.VLEN-1:0]
-                    },
-                    {
-                      {{CVA6Cfg.XLEN - CVA6Cfg.VLEN} {1'b0}}, fetch_sdtrig_pc_i[n]
-                    },
-                    trigger_32_tdata1_d[i].mc6_type.match
-                  );
-                end
-              end
-              //Execute trigger on data
-              if (CVA6Cfg.SdtrigMcontrol6ExecData) begin
-                if (trigger_32_tdata1_d[i].mc6_type.select) begin
-                  matchED = std_match(tdata2_d[i], fetch_sdtrig_instr_i[n],
-                                      trigger_32_tdata1_d[i].mc6_type.match);
-                end
-              end
-              //Request fire
-              if (priv_match[i] && (CVA6Cfg.SdtrigMcontrol6ExecAddr && matchEA || CVA6Cfg.SdtrigMcontrol6ExecData && matchED)) begin
-                trigger_32_tdata1_d[i].mc6_type.hit0 = 1'b1;  //before
-                trigger_32_tdata1_d[i].mc6_type.hit1 = 1'b0;
-                if (CVA6Cfg.SdtrigTriggerChaining) begin
-                  if(!trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && trigger_32_tdata1_d[i].mc6_type.chain || trigger_chain_vector_d[previous_trigg_i] && trigger_32_tdata1_d[i].mc6_type.chain)
-                    trigger_chain_vector_d[i] = 1'b1;
-                  if(trigger_chain_vector_d[previous_trigg_i] && !trigger_32_tdata1_d[i].mc6_type.chain || !trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && !trigger_32_tdata1_d[i].mc6_type.chain) begin
-                    if (matchEA && CVA6Cfg.SdtrigMcontrol6ExecAddr) begin
-                      fire_req_EA[n].valid = 1'b1;
-
-                      if(CVA6Cfg.SdtrigSupportedActions[0] && trigger_32_tdata1_d[i].mc6_type.action == 4'd0) begin
-                        fire_req_EA[n].action = riscv::BREAKPOINT;
-                      end
-                      else if (CVA6Cfg.SdtrigSupportedActions[1] && trigger_32_tdata1_d[i].mc6_type.action == 4'd1) begin
-                        if (CVA6Cfg.DebugEn && !debug_mode_i) begin
-                          fire_req_EA[n].action = riscv::DEBUG_REQUEST;
-                        end
-                      end
-                    end
-                  end else begin
-                    fire_req_EA[n].valid = 1'b1;
-                    if(CVA6Cfg.SdtrigSupportedActions[0] && trigger_32_tdata1_d[i].mc6_type.action == 4'd0) begin
-                      fire_req_EA[n].action = riscv::BREAKPOINT;
-                    end
-                    else if (CVA6Cfg.SdtrigSupportedActions[1] && trigger_32_tdata1_d[i].mc6_type.action == 4'd1) begin
-                      if (CVA6Cfg.DebugEn && !debug_mode_i) begin
-                        fire_req_EA[n].action = riscv::DEBUG_REQUEST;
-                      end
-                    end
-                  end
-                end else begin
-                  fire_req_EA[n].valid  = 1'b1;
-                  fire_req_EA[n].action = riscv::BREAKPOINT;
-                end
-              end
-              if (priv_match[i] && CVA6Cfg.SdtrigMcontrol6ExecData && matchED) begin
-                trigger_32_tdata1_d[i].mc6_type.hit0 = 1'b1;  //before
-                trigger_32_tdata1_d[i].mc6_type.hit1 = 1'b0;
-                if (CVA6Cfg.SdtrigTriggerChaining) begin
-                  if(!trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && trigger_32_tdata1_d[i].mc6_type.chain || trigger_chain_vector_d[previous_trigg_i] && trigger_32_tdata1_d[i].mc6_type.chain)
-                    trigger_chain_vector_d[i] = 1'b1;
-                  if(trigger_chain_vector_d[previous_trigg_i] && !trigger_32_tdata1_d[i].mc6_type.chain || !trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && !trigger_32_tdata1_d[i].mc6_type.chain) begin
-                    fire_req_ED[n].valid = 1'b1;
-                    if(CVA6Cfg.SdtrigSupportedActions[0] && trigger_32_tdata1_d[i].mc6_type.action == 4'd0) begin
-                      fire_req_ED[n].action = riscv::BREAKPOINT;
-                    end
-                    else if (CVA6Cfg.SdtrigSupportedActions[1] && trigger_32_tdata1_d[i].mc6_type.action == 4'd1) begin
-                      if (CVA6Cfg.DebugEn && !debug_mode_i) begin
-                        fire_req_ED[n].action = riscv::DEBUG_REQUEST;
-                      end
-                    end
-                  end
-                end else begin
-                  fire_req_ED[n].valid = 1'b1;
-                  if(CVA6Cfg.SdtrigSupportedActions[0] && trigger_32_tdata1_d[i].mc6_type.action == 4'd0) begin
-                    fire_req_ED[n].action = riscv::BREAKPOINT;
-                  end
-                  else if (CVA6Cfg.SdtrigSupportedActions[1] && trigger_32_tdata1_d[i].mc6_type.action == 4'd1) begin
-                    if (CVA6Cfg.DebugEn && !debug_mode_i) begin
-                      fire_req_ED[n].action = riscv::DEBUG_REQUEST;
-                    end
-                  end
-                end
-              end
-            end
+        // etrigger (exceptions) and itrigger (interrupts)
+        if ((CVA6Cfg.SdtrigEtrigger && trigger_type_q[i] == 4'd5) ||
+            (CVA6Cfg.SdtrigItrigger && trigger_type_q[i] == 4'd4)) begin
+          e_is_itrigger = trigger_type_q[i] == 4'd4;
+          // etrigger and itrigger share the layout of the mode and action fields
+          e_enabled = scontext_match[i] && mode_match(
+              trigger_32_tdata1_q[i].etrigger_type.m,
+              trigger_32_tdata1_q[i].etrigger_type.s,
+              trigger_32_tdata1_q[i].etrigger_type.u,
+              trigger_32_tdata1_q[i].etrigger_type.vs,
+              trigger_32_tdata1_q[i].etrigger_type.vu
+          );
+          e_dbg = trigger_32_tdata1_q[i].etrigger_type.action == 6'd1;
+          // The trap matches in the mode it is taken from: an exception for an
+          // etrigger, an interrupt for an itrigger
+          if (trap_taken && (ex_i.cause[CVA6Cfg.XLEN-1] == e_is_itrigger) &&
+              cause_selected(tdata2_q[i], ex_i.cause) && e_enabled) begin
+            e_matched_d[i] = 1'b1;
           end
-
-          //Store triggers
-          if (CVA6Cfg.SdtrigMcontrol6Store && trigger_32_tdata1_d[i].mc6_type.store) begin
-            //Store trigger on data
-            if (CVA6Cfg.SdtrigMcontrol6Store) begin
-              if (trigger_32_tdata1_d[i].mc6_type.select) begin
-                if (sdtrig_lsu_inputs_valid_i && sdtrig_lsu_inputs_fu_i) begin  //0: load, 1: store
-                  matchSX = std_match(tdata2_d[i], sdtrig_lsu_inputs_data_i,
-                                      trigger_32_tdata1_d[i].mc6_type.match);
-                end
-              end
-              if (!trigger_32_tdata1_d[i].mc6_type.select) begin
-                if (sdtrig_lsu_inputs_valid_i && sdtrig_lsu_inputs_fu_i) begin  //0: load, 1: store
-                  matchSX = std_match(tdata2_d[i], sdtrig_lsu_inputs_vaddr_i,
-                                      trigger_32_tdata1_d[i].mc6_type.match);
-                end
-              end
-            end
-            //Request fire
-            if (priv_match[i] && matchSX) begin
-              trigger_32_tdata1_d[i].mc6_type.hit0 = 1'b1;  //before
-              trigger_32_tdata1_d[i].mc6_type.hit1 = 1'b0;
-              if (CVA6Cfg.SdtrigTriggerChaining) begin
-                if(!trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && trigger_32_tdata1_d[i].mc6_type.chain || trigger_chain_vector_d[previous_trigg_i] && trigger_32_tdata1_d[i].mc6_type.chain)
-                  trigger_chain_vector_d[i] = 1'b1;
-                if(trigger_chain_vector_d[previous_trigg_i] && !trigger_32_tdata1_d[i].mc6_type.chain || !trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && !trigger_32_tdata1_d[i].mc6_type.chain) begin
-                  if (matchSX && CVA6Cfg.SdtrigMcontrol6Store) fire_req_SX.valid = 1'b1;
-                  unique case (trigger_32_tdata1_d[i].mc6_type.action)
-                    4'd0:
-                    if (CVA6Cfg.SdtrigSupportedActions[0] == 1'b1) begin
-                      if (matchSX && CVA6Cfg.SdtrigMcontrol6Store)
-                        fire_req_SX.action = riscv::BREAKPOINT;
-                    end
-                    4'd1:
-                    if (CVA6Cfg.SdtrigSupportedActions[1] == 1'b1)
-                      if (CVA6Cfg.DebugEn && !debug_mode_i) begin
-                        if (matchSX && CVA6Cfg.SdtrigMcontrol6Store)
-                          fire_req_SX.action = riscv::DEBUG_REQUEST;
-                      end
-                    default: ;
-                  endcase
-                end
-              end else begin
-                if (matchSX && CVA6Cfg.SdtrigMcontrol6Store) fire_req_SX.valid = 1'b1;
-                unique case (trigger_32_tdata1_d[i].mc6_type.action)
-                  4'd0:
-                  if (CVA6Cfg.SdtrigSupportedActions[0] == 1'b1) begin
-                    if (matchSX && CVA6Cfg.SdtrigMcontrol6Store)
-                      fire_req_SX.action = riscv::BREAKPOINT;
-                  end
-                  4'd1:
-                  if (CVA6Cfg.SdtrigSupportedActions[1] == 1'b1)
-                    if (CVA6Cfg.DebugEn && !debug_mode_i) begin
-                      if (matchSX && CVA6Cfg.SdtrigMcontrol6Store)
-                        fire_req_SX.action = riscv::DEBUG_REQUEST;
-                    end
-                  default: ;
-                endcase
-              end
-            end
+          // The trigger fires just before the first instruction of the trap handler
+          if (e_matched_q[i] && !e_dbg && !native_allowed) begin
+            // The trap handler runs where an action=0 trigger cannot fire: drop the match
+            e_matched_d[i] = 1'b0;
+          end else if (e_matched_q[i]) begin
+            fire_e   = 1'b1;
+            action_e = e_dbg ? riscv::DEBUG_TRIGGER : riscv::BREAKPOINT;
           end
-
-          //Load triggers
-          if ((CVA6Cfg.SdtrigMcontrol6LoadAddr || CVA6Cfg.SdtrigMcontrol6LoadData) && trigger_32_tdata1_d[i].mc6_type.load) begin
-            //Load trigger on data
-            if (CVA6Cfg.SdtrigMcontrol6LoadData) begin
-              if (trigger_32_tdata1_d[i].mc6_type.select) begin
-                matchLD = std_match(tdata2_d[i], sdtrig_load_data_i,
-                                    trigger_32_tdata1_d[i].mc6_type.match);
-                //If the load unit result is the data to trigger on, stall load unit so it doesn't make any mem. access
-                //but do not generate any exception yet as we want this load's data to be saved
-                if (priv_match[i] && matchLD) begin
-                  trigger_32_tdata1_d[i].mc6_type.hit0 = 1'b1;
-                  trigger_32_tdata1_d[i].mc6_type.hit1 = 1'b1;  //immediately after
-                  if (CVA6Cfg.SdtrigTriggerChaining) begin
-                    if(!trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && trigger_32_tdata1_d[i].mc6_type.chain || trigger_chain_vector_d[previous_trigg_i] && trigger_32_tdata1_d[i].mc6_type.chain)
-                      trigger_chain_vector_d[i] = 1'b1;
-                    if(trigger_chain_vector_d[previous_trigg_i] && !trigger_32_tdata1_d[i].mc6_type.chain || !trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && !trigger_32_tdata1_d[i].mc6_type.chain) begin
-                      fire_req_LD.valid = 1'b1;
-                      unique case (trigger_32_tdata1_d[i].mc6_type.action)
-                        4'd0:
-                        if (CVA6Cfg.SdtrigSupportedActions[0] == 1'b1)
-                          fire_req_LD.action = riscv::BREAKPOINT;
-                        4'd1:
-                        if (CVA6Cfg.SdtrigSupportedActions[1] == 1'b1 && CVA6Cfg.DebugEn && !debug_mode_i)
-                          fire_req_LD.action = riscv::DEBUG_REQUEST;
-                        default: ;
-                      endcase
-                    end
-                  end else begin
-                    fire_req_LD.valid = 1'b1;
-                    unique case (trigger_32_tdata1_d[i].mc6_type.action)
-                      4'd0:
-                      if (CVA6Cfg.SdtrigSupportedActions[0] == 1'b1)
-                        fire_req_LD.action = riscv::BREAKPOINT;
-                      4'd1:
-                      if (CVA6Cfg.SdtrigSupportedActions[1] == 1'b1 && CVA6Cfg.DebugEn && !debug_mode_i)
-                        fire_req_LD.action = riscv::DEBUG_REQUEST;
-                      default: ;
-                    endcase
-                  end
-                end
-              end
-            end
-            //Load trigger on address
-            if (CVA6Cfg.SdtrigMcontrol6LoadAddr) begin
-              if (!trigger_32_tdata1_d[i].mc6_type.select) begin
-                if (sdtrig_lsu_inputs_valid_i && ~sdtrig_lsu_inputs_fu_i) begin
-                  matchLA = std_match(tdata2_d[i], sdtrig_lsu_inputs_vaddr_i,
-                                      trigger_32_tdata1_d[i].mc6_type.match);
-                end
-                //Load trigger on address fire logic
-                if (priv_match[i] && matchLA) begin
-                  trigger_32_tdata1_d[i].mc6_type.hit0 = 1'b1;  //before
-                  trigger_32_tdata1_d[i].mc6_type.hit1 = 1'b0;
-                  if (CVA6Cfg.SdtrigTriggerChaining) begin
-                    if(!trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && trigger_32_tdata1_d[i].mc6_type.chain || trigger_chain_vector_d[previous_trigg_i] && trigger_32_tdata1_d[i].mc6_type.chain)
-                      trigger_chain_vector_d[i] = 1'b1;
-                    if(trigger_chain_vector_d[previous_trigg_i] && !trigger_32_tdata1_d[i].mc6_type.chain || !trigger_32_tdata1_d[previous_trigg_i].mc6_type.chain && !trigger_32_tdata1_d[i].mc6_type.chain) begin
-                      fire_req_LA.valid = 1'b1;
-                      unique case (trigger_32_tdata1_d[i].mc6_type.action)
-                        4'd0:
-                        if (CVA6Cfg.SdtrigSupportedActions[0] == 1'b1)
-                          fire_req_LA.action = riscv::BREAKPOINT;
-                        4'd1:
-                        if (CVA6Cfg.SdtrigSupportedActions[1] == 1'b1 && CVA6Cfg.DebugEn && !debug_mode_i)
-                          fire_req_LA.action = riscv::DEBUG_REQUEST;
-                        default: ;
-                      endcase
-                    end
-                  end else begin
-                    fire_req_LA.valid = 1'b1;
-                    unique case (trigger_32_tdata1_d[i].mc6_type.action)
-                      4'd0:
-                      if (CVA6Cfg.SdtrigSupportedActions[0] == 1'b1)
-                        fire_req_LA.action = riscv::BREAKPOINT;
-                      4'd1:
-                      if (CVA6Cfg.SdtrigSupportedActions[1] == 1'b1 && CVA6Cfg.DebugEn && !debug_mode_i)
-                        fire_req_LA.action = riscv::DEBUG_REQUEST;
-                      default: ;
-                    endcase
-                  end
-                end
-              end
-            end
-          end
-        end
-        // etrigger match logic
-        if (trigger_type_d[i] == 4'd5 && CVA6Cfg.SdtrigEtrigger) begin
-          case(priv_lvl_i) // trigger will only fire if current priv lvl is same as the trigger configuration
-            riscv::PRIV_LVL_M: if (trigger_32_tdata1_d[i].etrigger_type.m) priv_match[i] = 1'b1;
-            riscv::PRIV_LVL_S: if (trigger_32_tdata1_d[i].etrigger_type.s) priv_match[i] = 1'b1;
-            riscv::PRIV_LVL_U: if (trigger_32_tdata1_d[i].etrigger_type.u) priv_match[i] = 1'b1;
-            default: priv_match[i] = 1'b0;
-          endcase
-          // S_MODE context match check
-          if (priv_lvl_i == riscv::PRIV_LVL_S && trigger_32_tdata1_d[i].etrigger_type.s) begin
-            if (CVA6Cfg.IS_XLEN32) begin
-              scontext_match[i] = match_scontext32(
-                scontext_i,
-                textra32_tdata3_d[i].sselect,
-                textra32_tdata3_d[i].sbytemask,
-                textra32_tdata3_d[i].svalue,
-                1'b0
-              );
-            end else begin
-              scontext_match[i] = match_scontext64(
-                scontext_i,
-                textra64_tdata3_d[i].sselect,
-                textra64_tdata3_d[i].sbytemask,
-                textra64_tdata3_d[i].svalue,
-                1'b1
-              );
-            end
-            priv_match[i] &= scontext_match[i];
-          end
-          if (tdata2_d[i][ex_i.cause] && priv_match[i] && !etrigger_context_saved_valid_q) begin
-            e_matched_d = 1'd1;
-          end
-          if (e_matched_q && !trigger_32_tdata1_q[i].etrigger_type.hit) begin
-            fire_req_Etrigger.valid = 1'b1;
-            unique case (trigger_32_tdata1_d[i].etrigger_type.action)
-              6'd0:
-              if (CVA6Cfg.SdtrigSupportedActions[0]) fire_req_Etrigger.action = riscv::BREAKPOINT;
-              6'd1:
-              if (CVA6Cfg.SdtrigSupportedActions[1])
-                fire_req_Etrigger.action = riscv::DEBUG_REQUEST;
-              default: ;
-            endcase
-          end
-          if (sdtrig_commit_std_exception_valid_q && (ex_i.valid || debug_mode_i)) begin
+          if (e_matched_q[i] && sdtrig_commit_std_exception_valid_q && (commit_action_taken || debug_mode_i)) begin
             trigger_32_tdata1_d[i].etrigger_type.hit = 1'b1;
-            e_matched_d = 1'b0;
-            fire_req_Etrigger.valid = 1'b0;
-          end
-          if (e_matched_d && ex_i.valid) begin
-            etrigger_context_saved_valid_d = 1'b1;
-            etrigger_context_mepc_d = mepc_i;
-            etrigger_context_mcause_d = mcause_i;
-            etrigger_context_mtval_d = mtval_i;
-          end
-        end
-        // itrigger match logic
-        if (trigger_type_d[i] == 4'd4 && CVA6Cfg.SdtrigItrigger) begin
-          case(priv_lvl_i) // trigger will only fire if current priv lvl is same as the trigger configuration
-            riscv::PRIV_LVL_M: if (trigger_32_tdata1_d[i].itrigger_type.m) priv_match[i] = 1'b1;
-            riscv::PRIV_LVL_S: if (trigger_32_tdata1_d[i].itrigger_type.s) priv_match[i] = 1'b1;
-            riscv::PRIV_LVL_U: if (trigger_32_tdata1_d[i].itrigger_type.u) priv_match[i] = 1'b1;
-            default: priv_match[i] = 1'b0;
-          endcase
-          // S_MODE context match check
-          if (priv_lvl_i == riscv::PRIV_LVL_S && trigger_32_tdata1_d[i].itrigger_type.s) begin
-            if (CVA6Cfg.IS_XLEN32) begin
-              scontext_match[i] = match_scontext32(
-                scontext_i,
-                textra32_tdata3_d[i].sselect,
-                textra32_tdata3_d[i].sbytemask,
-                textra32_tdata3_d[i].svalue,
-                1'b0
-              );
-            end else begin
-              scontext_match[i] = match_scontext64(
-                scontext_i,
-                textra64_tdata3_d[i].sselect,
-                textra64_tdata3_d[i].sbytemask,
-                textra64_tdata3_d[i].svalue,
-                1'b1
-              );
-            end
-            priv_match[i] &= scontext_match[i];
-          end
-          if (ex_i.cause[CVA6Cfg.XLEN-1]) begin
-            if (tdata2_d[i][ex_i.cause[4:0]] && !etrigger_context_saved_valid_q)
-              e_matched_d = 1'b1; // checking etrigger context valid bit avoids conflicts and context loss because of concurrent triggering by different types
-          end
-          if (mret_i || sret_i) mret_reg_d = 1'b1;
-          if (e_matched_q && priv_match[i] && mret_reg_q && (commit_ack_i != 2'b00) || sdtrig_commit_std_exception_valid_q) begin
-            e_matched_d = 1'b0;
-            trigger_32_tdata1_d[i].itrigger_type.hit = 1'b1;
-            fire_req_Itrigger.valid = 1'b1;
-            case (trigger_32_tdata1_d[i].itrigger_type.action)
-              6'd0:
-              if (CVA6Cfg.SdtrigSupportedActions[0]) fire_req_Itrigger.action = riscv::BREAKPOINT;
-              6'd1:
-              if (CVA6Cfg.SdtrigSupportedActions[1])
-                fire_req_Itrigger.action = riscv::DEBUG_REQUEST;
-              default: ;
-            endcase
-          end
-          if (sdtrig_commit_std_exception_valid_q && ex_i.valid) begin
-            trigger_32_tdata1_d[i].itrigger_type.hit = 1'b0;
-            fire_req_Itrigger.valid = 1'b0;
+            e_matched_d[i] = 1'b0;
+            fire_e = 1'b0;
           end
         end
       end
 
-
-      //Trigger fire logic
-      //Priorities : load data > execute address > execute data > load address/store address/store data
-      if (CVA6Cfg.SdtrigMcontrol6LoadData && fire_req_LD.valid || CVA6Cfg.SdtrigIcount && fire_req_Icount.valid || CVA6Cfg.SdtrigEtrigger && fire_req_Etrigger.valid || CVA6Cfg.SdtrigItrigger && fire_req_Itrigger.valid) begin
-        if (fire_req_LD.valid) begin
-          sdtrig_load_stall_o  = 1'b1;
-          sdtrig_load_action_o = fire_req_LD.action;
-        end
-        if (fire_req_Icount.valid) begin
-          sdtrig_commit_icount_valid_d = 1'b1;
-          sdtrig_commit_action_d = fire_req_Icount.action;
-        end
-        if (fire_req_Etrigger.valid) begin
-          sdtrig_commit_std_exception_valid_d = 1'b1;
-          sdtrig_commit_action_d = fire_req_Etrigger.action;
-        end
-        if (fire_req_Itrigger.valid) begin
-          sdtrig_commit_std_exception_valid_d = 1'b1;
-          sdtrig_commit_action_d = fire_req_Itrigger.action;
-        end
-      end else if (CVA6Cfg.SdtrigMcontrol6ExecAddr && |fire_req_EA_valid) begin
-        sdtrig_decoder_action_o = fire_req_EA_action;
-      end else if (CVA6Cfg.SdtrigMcontrol6ExecData && |fire_req_ED_valid) begin
-        sdtrig_decoder_action_o = fire_req_ED_action;
-      end else
-      
-      if (CVA6Cfg.SdtrigMcontrol6LoadAddr && fire_req_LA.valid || CVA6Cfg.SdtrigMcontrol6Store && fire_req_SX.valid) begin
-        if (CVA6Cfg.SdtrigMcontrol6LoadAddr && fire_req_LA.valid) begin
-          sdtrig_load_cancel_d = (sdtrig_load_cancel_q) ? 1'b0 : 1'b1;
-          if (!sdtrig_load_cancel_q) sdtrig_load_action_d = fire_req_LA.action;
-          sdtrig_load_action_o = sdtrig_load_cancel_q ? sdtrig_load_action_q : fire_req_LA.action;
-        end
-        if (CVA6Cfg.SdtrigMcontrol6Store && fire_req_SX.valid) begin
-          sdtrig_store_action_o = fire_req_SX.action;
-          sdtrig_store_stall_o  = 1'b1;
-        end
+      if (fire_icount) begin
+        sdtrig_commit_icount_valid_d = 1'b1;
+        sdtrig_commit_action_d = action_icount;
+      end
+      if (fire_e) begin
+        sdtrig_commit_std_exception_valid_d = 1'b1;
+        sdtrig_commit_action_d = action_e;
       end
     end
 
     // Trigger module CSRs
     if (tselect_we) begin
-      tselect_d = (tselect_i < CVA6Cfg.SdtrigNrTriggers) ?
-          tselect_i[$clog2(CVA6Cfg.SdtrigNrTriggers)-1:0] : tselect_q;
+      tselect_d = (tselect_i < CVA6Cfg.XLEN'(CVA6Cfg.SdtrigNrTriggers)) ?
+          tselect_i[TselectW-1:0] : tselect_q;
     end
+    //  A trigger whose dmode is set belongs to the debugger: machine mode
+    //  must not be able to touch it, and cannot set dmode itself either.
     if (tdata1_we && (!trigger_32_tdata1_q[tselect_q].tdata1_type[27] || debug_mode_i)) begin
       if (CVA6Cfg.IS_XLEN32) begin
         if (CVA6Cfg.Sdtrig && CVA6Cfg.SdtrigNrTriggers > 0) begin
           if(   CVA6Cfg.SdtrigIcount && tdata1_i[31:28] == 4'd3
              || CVA6Cfg.SdtrigMcontrol6 && tdata1_i[31:28] == 4'd6
              || CVA6Cfg.SdtrigEtrigger && tdata1_i[31:28] == 4'd5
-             || CVA6Cfg.SdtrigItrigger && tdata1_i[31:28] == 4'd4
-             || tdata1_i[31:28] == 4'd15 || tdata1_i[31:28] == 4'd0) begin
+             || CVA6Cfg.SdtrigItrigger && tdata1_i[31:28] == 4'd4) begin
             trigger_type_d[tselect_q] = tdata1_i[31:28];
+          end else begin
+            // Type 0, type 15 and the types that are not supported disable the trigger
+            trigger_type_d[tselect_q] = 4'd15;
           end
-          if (CVA6Cfg.SdtrigIcount && trigger_type_d[tselect_q] == 4'd3) begin
+          if (trigger_type_d[tselect_q] == 4'd15) begin
+            trigger_32_tdata1_d[tselect_q] = '0;
+            trigger_32_tdata1_d[tselect_q].tdata1_type[31:27] = {
+              4'd15, debug_mode_i && tdata1_i[27]
+            };
+            flush_o = 1'b1;
+          end else if (CVA6Cfg.SdtrigIcount && trigger_type_d[tselect_q] == 4'd3) begin
             trigger_32_tdata1_d[tselect_q].icount_type.t_type = trigger_type_d[tselect_q];
             trigger_32_tdata1_d[tselect_q].icount_type.dmode = debug_mode_i && tdata1_i[27];
-            trigger_32_tdata1_d[tselect_q].icount_type.vs = 0;
-            trigger_32_tdata1_d[tselect_q].icount_type.vu = 0;
+            trigger_32_tdata1_d[tselect_q].icount_type.vs = CVA6Cfg.RVH && tdata1_i[26];
+            trigger_32_tdata1_d[tselect_q].icount_type.vu = CVA6Cfg.RVH && tdata1_i[25];
             trigger_32_tdata1_d[tselect_q].icount_type.hit = tdata1_i[24];
             trigger_32_tdata1_d[tselect_q].icount_type.count = tdata1_i[23:10];
             trigger_32_tdata1_d[tselect_q].icount_type.m = tdata1_i[9];
             trigger_32_tdata1_d[tselect_q].icount_type.pending = tdata1_i[8];
             trigger_32_tdata1_d[tselect_q].icount_type.s = tdata1_i[7];
             trigger_32_tdata1_d[tselect_q].icount_type.u = tdata1_i[6];
-            trigger_32_tdata1_d[tselect_q].icount_type.action = tdata1_i[5:0];
+            trigger_32_tdata1_d[tselect_q].icount_type.action =
+                legal_action(tdata1_i[5:0], debug_mode_i && tdata1_i[27]);
             flush_o = 1'b1;
           end else if (CVA6Cfg.SdtrigMcontrol6 && trigger_type_d[tselect_q] == 4'd6) begin
             trigger_32_tdata1_d[tselect_q].mc6_type.t_type = trigger_type_d[tselect_q];
             trigger_32_tdata1_d[tselect_q].mc6_type.dmode = debug_mode_i && tdata1_i[27];
             trigger_32_tdata1_d[tselect_q].mc6_type.uncertain = 0;
             trigger_32_tdata1_d[tselect_q].mc6_type.hit1 = tdata1_i[25];
-            trigger_32_tdata1_d[tselect_q].mc6_type.vs = 0;
-            trigger_32_tdata1_d[tselect_q].mc6_type.vu = 0;
+            trigger_32_tdata1_d[tselect_q].mc6_type.vs = CVA6Cfg.RVH && tdata1_i[24];
+            trigger_32_tdata1_d[tselect_q].mc6_type.vu = CVA6Cfg.RVH && tdata1_i[23];
             trigger_32_tdata1_d[tselect_q].mc6_type.hit0 = tdata1_i[22];
             trigger_32_tdata1_d[tselect_q].mc6_type.select = tdata1_i[21];
             trigger_32_tdata1_d[tselect_q].mc6_type.zeroes = '0;
-            trigger_32_tdata1_d[tselect_q].mc6_type.size = tdata1_i[18:16];
-            trigger_32_tdata1_d[tselect_q].mc6_type.action = tdata1_i[15:12];
-            trigger_32_tdata1_d[tselect_q].mc6_type.chain = tdata1_i[11];
-            trigger_32_tdata1_d[tselect_q].mc6_type.match = tdata1_i[10:7];
+            trigger_32_tdata1_d[tselect_q].mc6_type.size = '0;  // size filtering is not implemented
+            trigger_32_tdata1_d[tselect_q].mc6_type.action =
+                4'(legal_action(6'(tdata1_i[15:12]), debug_mode_i && tdata1_i[27]));
+            trigger_32_tdata1_d[tselect_q].mc6_type.chain =
+                tdata1_i[11] && chain_legal && (debug_mode_i && tdata1_i[27] || !next_dmode);
+            trigger_32_tdata1_d[tselect_q].mc6_type.match = legal_match(tdata1_i[10:7]);
             trigger_32_tdata1_d[tselect_q].mc6_type.m = tdata1_i[6];
             trigger_32_tdata1_d[tselect_q].mc6_type.uncertainen = 0;
             trigger_32_tdata1_d[tselect_q].mc6_type.s = tdata1_i[4];
@@ -833,97 +612,108 @@ module trigger_module
             trigger_32_tdata1_d[tselect_q].etrigger_type.dmode = debug_mode_i && tdata1_i[27];
             trigger_32_tdata1_d[tselect_q].etrigger_type.hit = tdata1_i[26];
             trigger_32_tdata1_d[tselect_q].etrigger_type.zeroes = '0;
-            trigger_32_tdata1_d[tselect_q].etrigger_type.vs = 0;
-            trigger_32_tdata1_d[tselect_q].etrigger_type.vu = 0;
+            trigger_32_tdata1_d[tselect_q].etrigger_type.vs = CVA6Cfg.RVH && tdata1_i[12];
+            trigger_32_tdata1_d[tselect_q].etrigger_type.vu = CVA6Cfg.RVH && tdata1_i[11];
             trigger_32_tdata1_d[tselect_q].etrigger_type.zeroed = 0;
             trigger_32_tdata1_d[tselect_q].etrigger_type.m = tdata1_i[9];
             trigger_32_tdata1_d[tselect_q].etrigger_type.zero = 0;
             trigger_32_tdata1_d[tselect_q].etrigger_type.s = tdata1_i[7];
             trigger_32_tdata1_d[tselect_q].etrigger_type.u = tdata1_i[6];
-            trigger_32_tdata1_d[tselect_q].etrigger_type.action = tdata1_i[5:0];
+            trigger_32_tdata1_d[tselect_q].etrigger_type.action =
+                legal_action(tdata1_i[5:0], debug_mode_i && tdata1_i[27]);
           end else if (CVA6Cfg.SdtrigItrigger && trigger_type_d[tselect_q] == 4'd4) begin
             trigger_32_tdata1_d[tselect_q].itrigger_type.t_type = trigger_type_d[tselect_q];
             trigger_32_tdata1_d[tselect_q].itrigger_type.dmode = debug_mode_i && tdata1_i[27];
             trigger_32_tdata1_d[tselect_q].itrigger_type.hit = tdata1_i[26];
             trigger_32_tdata1_d[tselect_q].itrigger_type.zeroed = '0;
-            trigger_32_tdata1_d[tselect_q].itrigger_type.vs = 0;
-            trigger_32_tdata1_d[tselect_q].itrigger_type.vu = 0;
+            trigger_32_tdata1_d[tselect_q].itrigger_type.vs = CVA6Cfg.RVH && tdata1_i[12];
+            trigger_32_tdata1_d[tselect_q].itrigger_type.vu = CVA6Cfg.RVH && tdata1_i[11];
             trigger_32_tdata1_d[tselect_q].itrigger_type.nmi = 0;
             trigger_32_tdata1_d[tselect_q].itrigger_type.m = tdata1_i[9];
             trigger_32_tdata1_d[tselect_q].itrigger_type.zero = 0;
             trigger_32_tdata1_d[tselect_q].itrigger_type.s = tdata1_i[7];
             trigger_32_tdata1_d[tselect_q].itrigger_type.u = tdata1_i[6];
-            trigger_32_tdata1_d[tselect_q].itrigger_type.action = tdata1_i[5:0];
+            trigger_32_tdata1_d[tselect_q].itrigger_type.action =
+                legal_action(tdata1_i[5:0], debug_mode_i && tdata1_i[27]);
           end
         end
       end else if (CVA6Cfg.IS_XLEN64) begin
-        if (CVA6Cfg.SdtrigIcount && tdata1_i[63:60] == 4'd3) begin
-          trigger_type_d[tselect_q] = tdata1_i[63:60];
-          trigger_32_tdata1_d[tselect_q].icount_type.t_type  = (tdata1_i[63:60] == 4'd3 || tdata1_i[63:60] == 4'd15) ? tdata1_i[63:60] : trigger_type_q[tselect_q];
-          trigger_32_tdata1_d[tselect_q].icount_type.dmode = debug_mode_i && tdata1_i[59];
-          trigger_32_tdata1_d[tselect_q].icount_type.vs = 0;
-          trigger_32_tdata1_d[tselect_q].icount_type.vu = 0;
-          trigger_32_tdata1_d[tselect_q].icount_type.hit = tdata1_i[24];
-          trigger_32_tdata1_d[tselect_q].icount_type.count = tdata1_i[23:10];
-          trigger_32_tdata1_d[tselect_q].icount_type.m = tdata1_i[9];
-          trigger_32_tdata1_d[tselect_q].icount_type.pending = tdata1_i[8];
-          trigger_32_tdata1_d[tselect_q].icount_type.s = tdata1_i[7];
-          trigger_32_tdata1_d[tselect_q].icount_type.u = tdata1_i[6];
-          trigger_32_tdata1_d[tselect_q].icount_type.action = tdata1_i[5:0];
+        if (CVA6Cfg.SdtrigIcount && tdata1_w[63:60] == 4'd3) begin
+          trigger_type_d[tselect_q] = tdata1_w[63:60];
+          trigger_32_tdata1_d[tselect_q].icount_type.t_type  = (tdata1_w[63:60] == 4'd3 || tdata1_w[63:60] == 4'd15) ? tdata1_w[63:60] : trigger_type_q[tselect_q];
+          trigger_32_tdata1_d[tselect_q].icount_type.dmode = debug_mode_i && tdata1_w[59];
+          trigger_32_tdata1_d[tselect_q].icount_type.vs = CVA6Cfg.RVH && tdata1_w[26];
+          trigger_32_tdata1_d[tselect_q].icount_type.vu = CVA6Cfg.RVH && tdata1_w[25];
+          trigger_32_tdata1_d[tselect_q].icount_type.hit = tdata1_w[24];
+          trigger_32_tdata1_d[tselect_q].icount_type.count = tdata1_w[23:10];
+          trigger_32_tdata1_d[tselect_q].icount_type.m = tdata1_w[9];
+          trigger_32_tdata1_d[tselect_q].icount_type.pending = tdata1_w[8];
+          trigger_32_tdata1_d[tselect_q].icount_type.s = tdata1_w[7];
+          trigger_32_tdata1_d[tselect_q].icount_type.u = tdata1_w[6];
+          trigger_32_tdata1_d[tselect_q].icount_type.action =
+              legal_action(tdata1_w[5:0], debug_mode_i && tdata1_w[59]);
           flush_o = 1'b1;
-        end else if (CVA6Cfg.SdtrigMcontrol6 && tdata1_i[63:60] == 4'd6) begin
-          trigger_type_d[tselect_q] = tdata1_i[63:60];
-          trigger_32_tdata1_d[tselect_q].mc6_type.t_type  = (tdata1_i[63:60] == 4'd6 || tdata1_i[63:60] == 4'd15) ? tdata1_i[63:60] : trigger_type_q[tselect_q];
-          trigger_32_tdata1_d[tselect_q].mc6_type.dmode = debug_mode_i && tdata1_i[59];
+        end else if (CVA6Cfg.SdtrigMcontrol6 && tdata1_w[63:60] == 4'd6) begin
+          trigger_type_d[tselect_q] = tdata1_w[63:60];
+          trigger_32_tdata1_d[tselect_q].mc6_type.t_type  = (tdata1_w[63:60] == 4'd6 || tdata1_w[63:60] == 4'd15) ? tdata1_w[63:60] : trigger_type_q[tselect_q];
+          trigger_32_tdata1_d[tselect_q].mc6_type.dmode = debug_mode_i && tdata1_w[59];
           trigger_32_tdata1_d[tselect_q].mc6_type.uncertain = 0;
-          trigger_32_tdata1_d[tselect_q].mc6_type.hit1 = tdata1_i[25];
-          trigger_32_tdata1_d[tselect_q].mc6_type.vs = 0;
-          trigger_32_tdata1_d[tselect_q].mc6_type.vu = 0;
-          trigger_32_tdata1_d[tselect_q].mc6_type.hit0 = tdata1_i[22];
-          trigger_32_tdata1_d[tselect_q].mc6_type.select = tdata1_i[21];
+          trigger_32_tdata1_d[tselect_q].mc6_type.hit1 = tdata1_w[25];
+          trigger_32_tdata1_d[tselect_q].mc6_type.vs = CVA6Cfg.RVH && tdata1_w[24];
+          trigger_32_tdata1_d[tselect_q].mc6_type.vu = CVA6Cfg.RVH && tdata1_w[23];
+          trigger_32_tdata1_d[tselect_q].mc6_type.hit0 = tdata1_w[22];
+          trigger_32_tdata1_d[tselect_q].mc6_type.select = tdata1_w[21];
           trigger_32_tdata1_d[tselect_q].mc6_type.zeroes = '0;
-          trigger_32_tdata1_d[tselect_q].mc6_type.size = tdata1_i[18:16];
-          trigger_32_tdata1_d[tselect_q].mc6_type.action = tdata1_i[15:12];
-          trigger_32_tdata1_d[tselect_q].mc6_type.chain = tdata1_i[11];
-          trigger_32_tdata1_d[tselect_q].mc6_type.match = tdata1_i[10:7];
-          trigger_32_tdata1_d[tselect_q].mc6_type.m = tdata1_i[6];
+          trigger_32_tdata1_d[tselect_q].mc6_type.size = '0;  // size filtering is not implemented
+          trigger_32_tdata1_d[tselect_q].mc6_type.action =
+              4'(legal_action(6'(tdata1_w[15:12]), debug_mode_i && tdata1_w[59]));
+          trigger_32_tdata1_d[tselect_q].mc6_type.chain =
+              tdata1_w[11] && chain_legal && (debug_mode_i && tdata1_w[59] || !next_dmode);
+          trigger_32_tdata1_d[tselect_q].mc6_type.match = legal_match(tdata1_w[10:7]);
+          trigger_32_tdata1_d[tselect_q].mc6_type.m = tdata1_w[6];
           trigger_32_tdata1_d[tselect_q].mc6_type.uncertainen = 0;
-          trigger_32_tdata1_d[tselect_q].mc6_type.s = tdata1_i[4];
-          trigger_32_tdata1_d[tselect_q].mc6_type.u = tdata1_i[3];
-          trigger_32_tdata1_d[tselect_q].mc6_type.execute = tdata1_i[2];
-          trigger_32_tdata1_d[tselect_q].mc6_type.store = tdata1_i[1];
-          trigger_32_tdata1_d[tselect_q].mc6_type.load = tdata1_i[0];
+          trigger_32_tdata1_d[tselect_q].mc6_type.s = tdata1_w[4];
+          trigger_32_tdata1_d[tselect_q].mc6_type.u = tdata1_w[3];
+          trigger_32_tdata1_d[tselect_q].mc6_type.execute = tdata1_w[2];
+          trigger_32_tdata1_d[tselect_q].mc6_type.store = tdata1_w[1];
+          trigger_32_tdata1_d[tselect_q].mc6_type.load = tdata1_w[0];
           flush_o = 1'b1;
-        end else if (CVA6Cfg.SdtrigEtrigger && tdata1_i[63:60] == 4'd5) begin
-          trigger_type_d[tselect_q] = tdata1_i[63:60];
-          trigger_32_tdata1_d[tselect_q].etrigger_type.t_type  = (tdata1_i[63:60] == 4'd5 || tdata1_i[63:60] == 4'd15) ? tdata1_i[63:60] : trigger_type_q[tselect_q];
-          trigger_32_tdata1_d[tselect_q].etrigger_type.dmode = debug_mode_i && tdata1_i[59];
-          trigger_32_tdata1_d[tselect_q].etrigger_type.hit = tdata1_i[58];
+        end else if (CVA6Cfg.SdtrigEtrigger && tdata1_w[63:60] == 4'd5) begin
+          trigger_type_d[tselect_q] = tdata1_w[63:60];
+          trigger_32_tdata1_d[tselect_q].etrigger_type.t_type  = (tdata1_w[63:60] == 4'd5 || tdata1_w[63:60] == 4'd15) ? tdata1_w[63:60] : trigger_type_q[tselect_q];
+          trigger_32_tdata1_d[tselect_q].etrigger_type.dmode = debug_mode_i && tdata1_w[59];
+          trigger_32_tdata1_d[tselect_q].etrigger_type.hit = tdata1_w[58];
           trigger_32_tdata1_d[tselect_q].etrigger_type.zeroes = '0;
-          trigger_32_tdata1_d[tselect_q].etrigger_type.vs = 0;
-          trigger_32_tdata1_d[tselect_q].etrigger_type.vu = 0;
+          trigger_32_tdata1_d[tselect_q].etrigger_type.vs = CVA6Cfg.RVH && tdata1_w[12];
+          trigger_32_tdata1_d[tselect_q].etrigger_type.vu = CVA6Cfg.RVH && tdata1_w[11];
           trigger_32_tdata1_d[tselect_q].etrigger_type.zeroed = 0;
-          trigger_32_tdata1_d[tselect_q].etrigger_type.m = tdata1_i[9];
+          trigger_32_tdata1_d[tselect_q].etrigger_type.m = tdata1_w[9];
           trigger_32_tdata1_d[tselect_q].etrigger_type.zero = 0;
-          trigger_32_tdata1_d[tselect_q].etrigger_type.s = tdata1_i[7];
-          trigger_32_tdata1_d[tselect_q].etrigger_type.u = tdata1_i[6];
-          trigger_32_tdata1_d[tselect_q].etrigger_type.action = tdata1_i[5:0];
-        end else if (CVA6Cfg.SdtrigItrigger && tdata1_i[63:60] == 4'd4) begin
-          trigger_type_d[tselect_q] = tdata1_i[63:60];
-          trigger_32_tdata1_d[tselect_q].itrigger_type.t_type  = (tdata1_i[63:60] == 4'd4 || tdata1_i[63:60] == 4'd15) ? tdata1_i[63:60] : trigger_type_q[tselect_q];
-          trigger_32_tdata1_d[tselect_q].itrigger_type.dmode = debug_mode_i && tdata1_i[59];
-          trigger_32_tdata1_d[tselect_q].itrigger_type.hit = tdata1_i[58];
+          trigger_32_tdata1_d[tselect_q].etrigger_type.s = tdata1_w[7];
+          trigger_32_tdata1_d[tselect_q].etrigger_type.u = tdata1_w[6];
+          trigger_32_tdata1_d[tselect_q].etrigger_type.action =
+              legal_action(tdata1_w[5:0], debug_mode_i && tdata1_w[59]);
+        end else if (CVA6Cfg.SdtrigItrigger && tdata1_w[63:60] == 4'd4) begin
+          trigger_type_d[tselect_q] = tdata1_w[63:60];
+          trigger_32_tdata1_d[tselect_q].itrigger_type.t_type  = (tdata1_w[63:60] == 4'd4 || tdata1_w[63:60] == 4'd15) ? tdata1_w[63:60] : trigger_type_q[tselect_q];
+          trigger_32_tdata1_d[tselect_q].itrigger_type.dmode = debug_mode_i && tdata1_w[59];
+          trigger_32_tdata1_d[tselect_q].itrigger_type.hit = tdata1_w[58];
           trigger_32_tdata1_d[tselect_q].itrigger_type.zeroed = '0;
-          trigger_32_tdata1_d[tselect_q].itrigger_type.vs = 0;
-          trigger_32_tdata1_d[tselect_q].itrigger_type.vu = 0;
+          trigger_32_tdata1_d[tselect_q].itrigger_type.vs = CVA6Cfg.RVH && tdata1_w[12];
+          trigger_32_tdata1_d[tselect_q].itrigger_type.vu = CVA6Cfg.RVH && tdata1_w[11];
           trigger_32_tdata1_d[tselect_q].itrigger_type.nmi = 0;
-          trigger_32_tdata1_d[tselect_q].itrigger_type.m = tdata1_i[9];
+          trigger_32_tdata1_d[tselect_q].itrigger_type.m = tdata1_w[9];
           trigger_32_tdata1_d[tselect_q].itrigger_type.zero = 0;
-          trigger_32_tdata1_d[tselect_q].itrigger_type.s = tdata1_i[7];
-          trigger_32_tdata1_d[tselect_q].itrigger_type.u = tdata1_i[6];
-          trigger_32_tdata1_d[tselect_q].itrigger_type.action = tdata1_i[5:0];
-        end else if (tdata1_i[63:60] == 4'd15) begin
-          trigger_type_d[tselect_q] = tdata1_i[63:60];
+          trigger_32_tdata1_d[tselect_q].itrigger_type.s = tdata1_w[7];
+          trigger_32_tdata1_d[tselect_q].itrigger_type.u = tdata1_w[6];
+          trigger_32_tdata1_d[tselect_q].itrigger_type.action =
+              legal_action(tdata1_w[5:0], debug_mode_i && tdata1_w[59]);
+        end else begin
+          // Type 0, type 15 and the types that are not supported disable the trigger
+          trigger_type_d[tselect_q] = 4'd15;
+          trigger_32_tdata1_d[tselect_q] = '0;
+          trigger_32_tdata1_d[tselect_q].tdata1_type[31:27] = {4'd15, debug_mode_i && tdata1_w[59]};
+          flush_o = 1'b1;
         end
       end
     end
@@ -938,119 +728,88 @@ module trigger_module
         textra32_tdata3_d[tselect_q].zeroes    = '0;
         textra32_tdata3_d[tselect_q].sbytemask = tdata3_i[19:18];
         textra32_tdata3_d[tselect_q].svalue    = tdata3_i[17:2];
-        textra32_tdata3_d[tselect_q].sselect   = tdata3_i[1:0];
+        textra32_tdata3_d[tselect_q].sselect   = (tdata3_i[1:0] == 2'd1) ? 2'd1 : 2'd0;
       end
       if (CVA6Cfg.IS_XLEN64) begin  // textra64
         textra64_tdata3_d[tselect_q].mhvalue    = '0;
         textra64_tdata3_d[tselect_q].mhselect   = '0;
         textra64_tdata3_d[tselect_q].zeroes     = '0;
-        textra64_tdata3_d[tselect_q].sbytemask  = tdata3_i[39:36];
+        textra64_tdata3_d[tselect_q].sbytemask  = tdata3_w[39:36];
         textra64_tdata3_d[tselect_q].zero_field = '0;
-        textra64_tdata3_d[tselect_q].svalue     = tdata3_i[33:2];
-        textra64_tdata3_d[tselect_q].sselect    = tdata3_i[1:0];
+        textra64_tdata3_d[tselect_q].svalue     = tdata3_w[33:2];
+        textra64_tdata3_d[tselect_q].sselect    = (tdata3_w[1:0] == 2'd1) ? 2'd1 : 2'd0;
       end
     end
+    if (CVA6Cfg.SdtrigSupportTextra && tdata3_we) flush_o = 1'b1;
   end
 
   always_comb begin : read_path
     // TSELECT read
-    tselect_o = {{(CVA6Cfg.XLEN - CVA6Cfg.SdtrigNrTriggers) {1'b0}}, tselect_q};
+    tselect_o = CVA6Cfg.XLEN'(tselect_q);
 
     // TDATA1 read (depends on trigger type)
     unique case (trigger_type_q[tselect_q])
       4'd3:
-      tdata1_o = (CVA6Cfg.IS_XLEN32) ? trigger_32_tdata1_q[tselect_q] : { trigger_32_tdata1_q[tselect_q].icount_type.t_type, trigger_32_tdata1_q[tselect_q].icount_type.dmode, 32'd0, trigger_32_tdata1_q[tselect_q][26:0] };
+      tdata1_o = (CVA6Cfg.IS_XLEN32) ? CVA6Cfg.XLEN'(trigger_32_tdata1_q[tselect_q]) : CVA6Cfg.XLEN'({ trigger_32_tdata1_q[tselect_q].icount_type.t_type, trigger_32_tdata1_q[tselect_q].icount_type.dmode, 32'd0, trigger_32_tdata1_q[tselect_q][26:0] });
       4'd6:
-      tdata1_o = (CVA6Cfg.IS_XLEN32) ? trigger_32_tdata1_q[tselect_q] : { trigger_32_tdata1_q[tselect_q].mc6_type.t_type, trigger_32_tdata1_q[tselect_q].mc6_type.dmode, 32'd0, trigger_32_tdata1_q[tselect_q][26:0] };
+      tdata1_o = (CVA6Cfg.IS_XLEN32) ? CVA6Cfg.XLEN'(trigger_32_tdata1_q[tselect_q]) : CVA6Cfg.XLEN'({ trigger_32_tdata1_q[tselect_q].mc6_type.t_type, trigger_32_tdata1_q[tselect_q].mc6_type.dmode, 32'd0, trigger_32_tdata1_q[tselect_q][26:0] });
       4'd5:
-      tdata1_o = (CVA6Cfg.IS_XLEN32) ? trigger_32_tdata1_q[tselect_q] : { trigger_32_tdata1_q[tselect_q].etrigger_type.t_type, trigger_32_tdata1_q[tselect_q].etrigger_type.dmode, trigger_32_tdata1_q[tselect_q].etrigger_type.hit, 45'd0, trigger_32_tdata1_q[tselect_q][12:0] };
+      tdata1_o = (CVA6Cfg.IS_XLEN32) ? CVA6Cfg.XLEN'(trigger_32_tdata1_q[tselect_q]) : CVA6Cfg.XLEN'({ trigger_32_tdata1_q[tselect_q].etrigger_type.t_type, trigger_32_tdata1_q[tselect_q].etrigger_type.dmode, trigger_32_tdata1_q[tselect_q].etrigger_type.hit, 45'd0, trigger_32_tdata1_q[tselect_q][12:0] });
       4'd4:
-      tdata1_o = (CVA6Cfg.IS_XLEN32) ? trigger_32_tdata1_q[tselect_q] : { trigger_32_tdata1_q[tselect_q].itrigger_type.t_type, trigger_32_tdata1_q[tselect_q].itrigger_type.dmode, trigger_32_tdata1_q[tselect_q].itrigger_type.hit, 45'd0, trigger_32_tdata1_q[tselect_q][12:0] };
+      tdata1_o = (CVA6Cfg.IS_XLEN32) ? CVA6Cfg.XLEN'(trigger_32_tdata1_q[tselect_q]) : CVA6Cfg.XLEN'({ trigger_32_tdata1_q[tselect_q].itrigger_type.t_type, trigger_32_tdata1_q[tselect_q].itrigger_type.dmode, trigger_32_tdata1_q[tselect_q].itrigger_type.hit, 45'd0, trigger_32_tdata1_q[tselect_q][12:0] });
+      4'd15:
+      tdata1_o = {
+        4'd15, trigger_32_tdata1_q[tselect_q].tdata1_type[27], {(CVA6Cfg.XLEN - 5) {1'b0}}
+      };
       default: tdata1_o = '0;
     endcase
 
     // TDATA2 read
-    tdata2_o = {{(CVA6Cfg.XLEN - CVA6Cfg.VLEN) {1'b0}}, tdata2_q[tselect_q]};
+    tdata2_o = tdata2_q[tselect_q];
 
     // TDATA3 read
+    tdata3_o = '0;
     if (CVA6Cfg.SdtrigSupportTextra)
-      tdata3_o = (CVA6Cfg.IS_XLEN32) ? textra32_tdata3_q[tselect_q] : textra64_tdata3_q[tselect_q];
+      tdata3_o = (CVA6Cfg.IS_XLEN32) ? CVA6Cfg.XLEN'(textra32_tdata3_q[tselect_q]) : CVA6Cfg.XLEN'(textra64_tdata3_q[tselect_q]);
   end
-
 
   always_ff @(posedge clk_i or negedge rst_ni) begin : state_update
     if (~rst_ni) begin
-      if (CVA6Cfg.Sdtrig) begin
-        tselect_q <= '0;
-        e_matched_q <= 1'b0;
-        mret_reg_q <= 1'b0;
-        sdtrig_commit_std_exception_valid_q <= 0;
-        sdtrig_commit_icount_valid_o <= 1'b0;
-        sdtrig_commit_icount_nr_instr_o <= '0;
-        sdtrig_commit_action_o <= '0;
-        sdtrig_load_stall_s <= '0;
-        sdtrig_load_cancel_q <= '0;
-        sdtrig_load_action_q <= '0;
-        etrigger_context_saved_valid_q <= 1'b0;
-        etrigger_context_mepc_q <= '0;
-        etrigger_context_mcause_q <= '0;
-        etrigger_context_mtval_q <= '0;
-        if (CVA6Cfg.SdtrigIcount) in_trap_handler_q <= '0;
-        for (int i = 0; i < CVA6Cfg.SdtrigNrTriggers; ++i) begin
-          trigger_type_q[i] <= '0;
-          trigger_32_tdata1_q[i] <= '0;
-          if (CVA6Cfg.SdtrigTriggerChaining) trigger_chain_vector_q[i] <= '0;
-          if (CVA6Cfg.SdtrigSupportTextra && CVA6Cfg.IS_XLEN32) textra32_tdata3_q[i] <= '0;
-          if (CVA6Cfg.SdtrigSupportTextra && CVA6Cfg.IS_XLEN64) textra64_tdata3_q[i] <= '0;
-          tdata2_q[i] <= '0;
-        end
+      tselect_q <= '0;
+      e_matched_q <= '0;
+      sdtrig_commit_std_exception_valid_q <= 1'b0;
+      sdtrig_commit_icount_valid_o <= 1'b0;
+      sdtrig_commit_icount_nr_instr_o <= '0;
+      sdtrig_commit_action_o <= '0;
+      for (int i = 0; i < NrTriggers; ++i) begin
+        trigger_type_q[i] <= 4'd15;
+        trigger_32_tdata1_q[i] <= {4'd15, 28'd0};
+        textra32_tdata3_q[i] <= '0;
+        textra64_tdata3_q[i] <= '0;
+        tdata2_q[i] <= '0;
       end
-    end else begin
-      if (CVA6Cfg.Sdtrig) begin
-        if (CVA6Cfg.SdtrigSupportTextra && CVA6Cfg.IS_XLEN32)
-          textra32_tdata3_q <= textra32_tdata3_d;
-        if (CVA6Cfg.SdtrigSupportTextra && CVA6Cfg.IS_XLEN64)
-          textra64_tdata3_q <= textra64_tdata3_d;
-
-        trigger_type_q                  <= trigger_type_d;
-        trigger_32_tdata1_q             <= trigger_32_tdata1_d;
-        tselect_q                       <= tselect_d;
-        tdata2_q                        <= tdata2_d;
-        sdtrig_commit_icount_valid_o    <= sdtrig_commit_icount_valid_d;
-        sdtrig_commit_icount_nr_instr_o <= sdtrig_commit_icount_nr_instr_d;
-        sdtrig_commit_action_o          <= sdtrig_commit_action_d;
-        etrigger_context_saved_valid_q  <= etrigger_context_saved_valid_d;
-        etrigger_context_mepc_q         <= etrigger_context_mepc_d;
-        etrigger_context_mcause_q       <= etrigger_context_mcause_d;
-        etrigger_context_mtval_q        <= etrigger_context_mtval_d;
-        if (CVA6Cfg.SdtrigIcount) begin
-          in_trap_handler_q <= in_trap_handler_d;
-        end
-        sdtrig_commit_std_exception_valid_q <= sdtrig_commit_std_exception_valid_d;
-        e_matched_q                         <= e_matched_d;
-        mret_reg_q                          <= mret_reg_d;
-        sdtrig_load_stall_s                 <= sdtrig_load_stall_o;
-        sdtrig_load_cancel_q                <= sdtrig_load_cancel_d;
-        sdtrig_load_action_q                <= sdtrig_load_action_d;
-        if (CVA6Cfg.SdtrigTriggerChaining) trigger_chain_vector_q <= trigger_chain_vector_d;
-      end
+    end else if (CVA6Cfg.Sdtrig) begin
+      textra32_tdata3_q                   <= textra32_tdata3_d;
+      textra64_tdata3_q                   <= textra64_tdata3_d;
+      trigger_type_q                      <= trigger_type_d;
+      trigger_32_tdata1_q                 <= trigger_32_tdata1_d;
+      tselect_q                           <= tselect_d;
+      tdata2_q                            <= tdata2_d;
+      sdtrig_commit_icount_valid_o        <= sdtrig_commit_icount_valid_d;
+      sdtrig_commit_icount_nr_instr_o     <= sdtrig_commit_icount_nr_instr_d;
+      sdtrig_commit_action_o              <= sdtrig_commit_action_d;
+      sdtrig_commit_std_exception_valid_q <= sdtrig_commit_std_exception_valid_d;
+      e_matched_q                         <= e_matched_d;
     end
   end
 
-  // Outputs
   assign sdtrig_commit_std_exception_valid_o = sdtrig_commit_std_exception_valid_q;
-  assign etrigger_context_saved_valid_o = etrigger_context_saved_valid_q;
-  assign etrigger_context_mepc_o = etrigger_context_mepc_q;
-  assign etrigger_context_mcause_o = etrigger_context_mcause_q;
-  if (CVA6Cfg.TvalEn) begin
-    assign etrigger_context_mtval_o = etrigger_context_mtval_q;
-  end else begin
-    assign etrigger_context_mtval_o = '0;
-  end
-  assign sdtrig_load_cancel_o = sdtrig_load_cancel_q;
-  if (!CVA6Cfg.SdtrigIcount) begin
-    assign in_trap_handler_q = '0;
-    assign in_trap_handler_d = '0;
-  end
+
+  //pragma translate_off
+`ifndef VERILATOR
+  initial assert (CVA6Cfg.SdtrigNrTriggers <= $bits(exception_t'(0).sdtrig_hit))
+  else $fatal(1, "[trigger_module] exception_t.sdtrig_hit is narrower than SdtrigNrTriggers");
+`endif
+  //pragma translate_on
 
 endmodule

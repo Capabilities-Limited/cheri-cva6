@@ -177,7 +177,11 @@ module scoreboard #(
     for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
       if (decoded_instr_valid_i[i] && decoded_instr_ack_o[i] && !flush_unissued_instr_i) begin
         automatic scoreboard_entry_t new_sbe = decoded_instr_i[i];
-        if (CVA6Cfg.CheriPresent && issue_pcc_ex_i[i].valid && !(CVA6Cfg.DebugEn && new_sbe.ex.valid && new_sbe.ex.cause == riscv::DEBUG_REQUEST)) begin
+        // A PCC fault does not replace a debug request, or an execute trigger
+        // breakpoint, which has a higher priority than any fault of the instruction
+        if (CVA6Cfg.CheriPresent && issue_pcc_ex_i[i].valid &&
+            !(CVA6Cfg.DebugEn && new_sbe.ex.valid && new_sbe.ex.cause == riscv::DEBUG_REQUEST) &&
+            !(CVA6Cfg.Sdtrig && new_sbe.ex.valid && new_sbe.ex.sdtrig_hit != '0)) begin
           new_sbe.ex = issue_pcc_ex_i[i];
         end
         // the decoded instruction we put in there is valid (1st bit)
@@ -229,7 +233,9 @@ module scoreboard #(
         end
         // write the exception back if it is valid
         if (!mem_n[trans_id_i[i]].sbe.ex.valid) begin
-          if (ex_i[i].valid || ex_i[i].timing) mem_n[trans_id_i[i]].sbe.ex = ex_i[i];
+          // A load data trigger match (timing) is kept with its load, which still writes back
+          if (ex_i[i].valid || (CVA6Cfg.SdtrigMcontrol6LoadData && ex_i[i].timing))
+            mem_n[trans_id_i[i]].sbe.ex = ex_i[i];
           // write the fflags back from the FPU (exception valid is never set), leave tval intact
           else if(CVA6Cfg.FpPresent && (mem_q[trans_id_i[i]].sbe.fu == ariane_pkg::FPU || mem_q[trans_id_i[i]].sbe.fu == ariane_pkg::FPU_VEC)) begin
             mem_n[trans_id_i[i]].sbe.ex.cause = ex_i[i].cause;

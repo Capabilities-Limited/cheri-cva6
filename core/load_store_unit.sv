@@ -176,12 +176,18 @@ module load_store_unit
     output lsu_ctrl_t                    rvfi_lsu_ctrl_o,
     // RVFI information - RVFI
     output logic      [CVA6Cfg.PLEN-1:0] rvfi_mem_paddr_o,
-    //Trigger module communication
-    input  logic                         sdtrig_load_stall_i,
-    input  logic                         sdtrig_load_cancel_i,
-    input  logic      [CVA6Cfg.XLEN-1:0] sdtrig_load_action_i,
-    input  logic                         sdtrig_store_stall_i,
-    input  logic      [CVA6Cfg.XLEN-1:0] sdtrig_store_action_i
+
+    // Trigger module: load/store address and store data match point
+    output logic                         sdtrig_lsu_valid_o,
+    output logic      [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr_o,
+    output logic      [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data_o,
+    output logic                         sdtrig_lsu_is_load_o,
+    output logic                         sdtrig_lsu_is_store_o,
+    input  exception_t                   sdtrig_lsu_ex_i,
+    // Trigger module: load data match point
+    output logic                         sdtrig_ld_valid_o,
+    output logic      [CVA6Cfg.XLEN-1:0] sdtrig_ld_data_o,
+    input  exception_t                   sdtrig_ld_ex_i
 );
 
   // data is misaligned
@@ -264,6 +270,7 @@ module load_store_unit
   exception_t misaligned_exception, cva6_misaligned_exception, acc_misaligned_exception;
   exception_t                     cheri_exception;
   exception_t                     ld_ex;
+  exception_t                     load_exception;
   exception_t                     st_ex;
 
   logic                           hs_ld_st_inst;
@@ -282,6 +289,34 @@ module load_store_unit
   logic [CVA6Cfg.PPNW-1:0] satp_ppn[2:0];
   logic [CVA6Cfg.ASID_WIDTH-1:0] asid[2:0], asid_to_be_flushed[1:0];
   logic [CVA6Cfg.VLEN-1:0] vaddr_to_be_flushed[1:0];
+
+  // ------------------------------
+  // Trigger module: address match
+  // ------------------------------
+  // A load/store address or store data trigger matches the request presented
+  // to the MMU. Its breakpoint is raised as an exception detected before
+  // translation: the access does not reach memory, and the breakpoint has a
+  // higher priority than the misaligned, CHERI, page and access faults.
+  // An AMO is a load and a store, lr is a load and sc a store.
+  exception_t pre_mmu_exception;
+  if (CVA6Cfg.SdtrigMcontrol6Store || CVA6Cfg.SdtrigMcontrol6LoadAddr) begin : gen_sdtrig_lsu
+    assign sdtrig_lsu_valid_o = lsu_ctrl.valid && (lsu_ctrl.fu inside {LOAD, STORE});
+    assign sdtrig_lsu_vaddr_o = lsu_ctrl.vaddr;
+    assign sdtrig_lsu_data_o = lsu_ctrl.data[CVA6Cfg.XLEN-1:0];
+    assign sdtrig_lsu_is_load_o = (lsu_ctrl.fu == LOAD) ||
+        (CVA6Cfg.RVA && is_amo(lsu_ctrl.operation) && !(lsu_ctrl.operation inside {AMO_SCW, AMO_SCD}));
+    assign sdtrig_lsu_is_store_o = (lsu_ctrl.fu == STORE) &&
+        !(CVA6Cfg.RVA && lsu_ctrl.operation inside {AMO_LRW, AMO_LRD});
+    assign pre_mmu_exception = sdtrig_lsu_ex_i.valid ? sdtrig_lsu_ex_i :
+        cheri_exception.valid ? cheri_exception : misaligned_exception;
+  end else begin : gen_no_sdtrig_lsu
+    assign sdtrig_lsu_valid_o = 1'b0;
+    assign sdtrig_lsu_vaddr_o = '0;
+    assign sdtrig_lsu_data_o = '0;
+    assign sdtrig_lsu_is_load_o = 1'b0;
+    assign sdtrig_lsu_is_store_o = 1'b0;
+    assign pre_mmu_exception = cheri_exception.valid ? cheri_exception : misaligned_exception;
+  end
 
   // -------------------
   // MMU e.g.: TLBs/PTW
@@ -311,7 +346,7 @@ module load_store_unit
         .icache_areq_i(icache_areq_i),
         .icache_areq_o(pmp_icache_areq_i),
         // misaligned bypass
-        .pre_mmu_ex_i(cheri_exception.valid ? cheri_exception : misaligned_exception),
+        .pre_mmu_ex_i(pre_mmu_exception),
         .lsu_req_i(translation_req),
         .lsu_vaddr_i(mmu_vaddr),
         .lsu_tinst_i(mmu_tinst),
@@ -387,7 +422,7 @@ module load_store_unit
         end else begin
           lsu_paddr <= CVA6Cfg.PLEN'(mmu_vaddr);
         end
-        mmu_exception <= cheri_exception.valid ? cheri_exception : misaligned_exception;
+        mmu_exception <= pre_mmu_exception;
         pmp_translation_valid <= translation_req;
         if (CVA6Cfg.RVFI_DII) tval_vaddr <= mmu_vaddr;
       end
@@ -632,10 +667,7 @@ module load_store_unit
       .amo_resp_i,
       // to memory arbiter
       .req_port_i                      (dcache_req_ports_i[2]),
-      .req_port_o                      (dcache_req_ports_o[2]),
-      //Trigger module
-      .sdtrig_store_stall_i            (sdtrig_store_stall_i),
-      .sdtrig_store_action_i           (sdtrig_store_action_i)
+      .req_port_o                      (dcache_req_ports_o[2])
   );
 
   // ------------------
@@ -679,11 +711,7 @@ module load_store_unit
       // to memory arbiter
       .req_port_i              (dcache_req_ports_i[1]),
       .req_port_o              (dcache_req_ports_o[1]),
-      .dcache_wbuffer_not_ni_i,
-      //sdtrig
-      .sdtrig_load_stall_i     (sdtrig_load_stall_i),
-      .sdtrig_load_cancel_i    (sdtrig_load_cancel_i),
-      .sdtrig_load_action_i    (sdtrig_load_action_i)
+      .dcache_wbuffer_not_ni_i
   );
 
   // ----------------------------
@@ -700,8 +728,26 @@ module load_store_unit
       .clk_i,
       .rst_ni,
       .d_i({ld_valid, ld_trans_id, ld_result, ld_ex}),
-      .d_o({load_valid_o, load_trans_id_o, load_result_o, load_exception_o})
+      .d_o({load_valid_o, load_trans_id_o, load_result_o, load_exception})
   );
+
+  // Load data trigger: the result is compared as it leaves the output
+  // register, with the load it belongs to. It breaks after the load: the load
+  // writes its result, and the commit stage takes the break once the load has
+  // retired (exception timing). A load that raised an exception has no data
+  // to compare.
+  if (CVA6Cfg.SdtrigMcontrol6LoadData) begin : gen_sdtrig_ld
+    assign sdtrig_ld_valid_o = load_valid_o && !load_exception.valid;
+    assign sdtrig_ld_data_o  = load_result_o[CVA6Cfg.XLEN-1:0];
+    always_comb begin
+      load_exception_o = load_exception;
+      if (sdtrig_ld_valid_o && sdtrig_ld_ex_i.timing) load_exception_o = sdtrig_ld_ex_i;
+    end
+  end else begin : gen_no_sdtrig_ld
+    assign sdtrig_ld_valid_o = 1'b0;
+    assign sdtrig_ld_data_o  = '0;
+    assign load_exception_o  = load_exception;
+  end
 
   shift_reg #(
       .dtype(logic [$bits(st_valid) + $bits(st_trans_id) + $bits(st_result) + $bits(st_ex) - 1:0]),
@@ -808,9 +854,7 @@ module load_store_unit
   // the misaligned exception is passed to the functional unit via the MMU, which in case
   // can augment the exception if other memory related exceptions like a page fault or access errors
   always_comb begin : data_misaligned_detection
-    cva6_misaligned_exception = {
-      {CVA6Cfg.XLEN{1'b0}}, {CVA6Cfg.XLEN{1'b0}}, {CVA6Cfg.GPLEN{1'b0}}, {32{1'b0}}, 1'b0, 1'b0
-    };
+    cva6_misaligned_exception = '0;
     data_misaligned = 1'b0;
     y_len = 1'b0;
 
@@ -984,6 +1028,8 @@ module load_store_unit
       cheri_exception.tval2 = {CVA6Cfg.GPLEN{1'b0}};
       cheri_exception.tinst = {32{1'b0}};
       cheri_exception.gva = v_i;
+      cheri_exception.timing = 1'b0;
+      cheri_exception.sdtrig_hit = '0;
 
       operand_b = lsu_ctrl.data;
 

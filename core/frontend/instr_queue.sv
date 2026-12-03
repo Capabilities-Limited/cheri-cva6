@@ -357,6 +357,7 @@ module instr_queue
         fetch_entry_o[i].ex.gva = 1'b0;
         fetch_entry_o[i].ex.tinst = '0;
         fetch_entry_o[i].ex.timing = '0;
+        fetch_entry_o[i].ex.sdtrig_hit = '0;
         fetch_entry_o[i].branch_predict.predict_address = address_out;
         fetch_entry_o[i].branch_predict.cf = ariane_pkg::NoCF;
         fetch_entry_o[i].branch_predict.valid = 1'b0;
@@ -426,6 +427,8 @@ module instr_queue
       fetch_entry_o[0].address  = pc_q;
 
       fetch_entry_o[0].ex.valid = instr_data_out[0].ex != ariane_pkg::FE_NONE;
+      fetch_entry_o[0].ex.timing = 1'b0;
+      fetch_entry_o[0].ex.sdtrig_hit = '0;
       if (instr_data_out[0].ex == ariane_pkg::FE_INSTR_ACCESS_FAULT) begin
         fetch_entry_o[0].ex.cause = riscv::INSTR_ACCESS_FAULT;
       end else begin

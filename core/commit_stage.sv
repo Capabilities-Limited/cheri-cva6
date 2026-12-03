@@ -104,7 +104,11 @@ module commit_stage
     input logic sdtrig_commit_icount_valid_i,
     input logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(CVA6Cfg.NrCommitPorts) : 1)-1:0] sdtrig_commit_icount_nr_instr_i,
     input logic [CVA6Cfg.XLEN-1:0] sdtrig_commit_action_i,
-    input logic sdtrig_commit_std_exception_valid_i
+    input logic sdtrig_commit_std_exception_valid_i,
+    // Load data trigger match on the value an AMO or lr returns - TRIGGER MODULE
+    input exception_t sdtrig_amo_ex_i,
+    // Debug mode is active - CSR
+    input logic debug_mode_i
 );
 
   // ila_0 i_ila_commit (
@@ -157,7 +161,12 @@ module commit_stage
   assign do_halt = commit_instr_i[0].valid && !commit_drop_i[0] && (halt_for_single_step_i || halt_i);
   assign commit_single_step_o = do_halt && halt_for_single_step_i;
 
-  exception_t ex_next_instr_d, ex_next_instr_q;
+  // A load data trigger breaks after its load: the load retires, then the
+  // break is taken on the next instruction, before it executes. sdtrig_after_q
+  // holds the break in between. While it is pending no instruction commits.
+  exception_t sdtrig_after_d, sdtrig_after_q;
+  logic sdtrig_after_pending;
+  assign sdtrig_after_pending = CVA6Cfg.SdtrigMcontrol6LoadData && sdtrig_after_q.timing && !debug_mode_i;
 
   logic instr_0_is_amo;
   logic [CVA6Cfg.NrCommitPorts-1:0] commit_macro_ack;
@@ -194,7 +203,7 @@ module commit_stage
     // we do not commit the instruction yet if we requested a halt
     if (commit_instr_i[0].valid && !do_halt) begin
       // we will not commit the instruction if we took an exception
-      if (commit_instr_i[0].ex.valid
+      if (commit_instr_i[0].ex.valid || sdtrig_after_pending
       || ((CVA6Cfg.SdtrigEtrigger || CVA6Cfg.SdtrigItrigger) && sdtrig_commit_std_exception_valid_i || (CVA6Cfg.SdtrigIcount && sdtrig_commit_icount_valid_i && sdtrig_commit_icount_nr_instr_i == 0))) begin
         // However we can drop it (with its exception)
         if (commit_drop_i[0]) begin
@@ -359,8 +368,8 @@ module commit_stage
                                 && !flush_dcache_i
                                 && !(CVA6Cfg.RVA && instr_0_is_amo)
                                 && !single_step_i
-                                && !(CVA6Cfg.Sdtrig && sdtrig_commit_icount_valid_i && sdtrig_commit_icount_nr_instr_i < CVA6Cfg.NrCommitPorts)
-                                && (CVA6Cfg.SdtrigMcontrol6LoadData ? !commit_instr_i[0].ex.timing : !CVA6Cfg.SdtrigMcontrol6LoadData)) begin
+                                && !(CVA6Cfg.Sdtrig && sdtrig_commit_icount_valid_i && 32'(sdtrig_commit_icount_nr_instr_i) < CVA6Cfg.NrCommitPorts)
+                                && !(CVA6Cfg.SdtrigMcontrol6LoadData && commit_instr_i[0].ex.timing)) begin
         // only if the first instruction didn't throw an exception and this instruction won't throw an exception
         // and the functional unit is of type ALU, LOAD, CTRL_FLOW, MULT, FPU or FPU_VEC
         if (!commit_instr_i[1].ex.valid && (commit_instr_i[1].fu inside {ALU, LOAD, CTRL_FLOW, MULT, FPU, FPU_VEC, CLU})) begin
@@ -418,19 +427,21 @@ module commit_stage
     exception_o.tinst = '0;
     exception_o.gva = 1'b0;
     exception_o.timing = 1'b0;
+    exception_o.sdtrig_hit = '0;
 
+    // A load data trigger match on an instruction that retires, or on the
+    // value an AMO or lr returns, breaks before the next instruction
+    sdtrig_after_d = sdtrig_after_q;
     if (CVA6Cfg.SdtrigMcontrol6LoadData) begin
-      if (commit_ack_o[0]) begin
-        if(commit_instr_i[0].ex.timing && commit_ack_o[0]) begin //save exception if timing is set, with priority to port 0
-          ex_next_instr_d = commit_instr_i[0].ex;
-        end else if (CVA6Cfg.NrCommitPorts > 1 && commit_instr_i[1].ex.timing && commit_ack_o[1]) begin
-          ex_next_instr_d = commit_instr_i[1].ex;
-        end else begin
-          ex_next_instr_d = ex_next_instr_q;
-        end
+      if (commit_ack_o[0] && !commit_drop_i[0] && commit_instr_i[0].ex.timing) begin
+        sdtrig_after_d = commit_instr_i[0].ex;
+      end else if (CVA6Cfg.NrCommitPorts > 1 && commit_ack_o[CVA6Cfg.NrCommitPorts-1] &&
+                   !commit_drop_i[CVA6Cfg.NrCommitPorts-1] &&
+                   commit_instr_i[CVA6Cfg.NrCommitPorts-1].ex.timing) begin
+        sdtrig_after_d = commit_instr_i[CVA6Cfg.NrCommitPorts-1].ex;
+      end else if (CVA6Cfg.RVA && commit_ack_o[0] && !commit_drop_i[0] && sdtrig_amo_ex_i.timing) begin
+        sdtrig_after_d = sdtrig_amo_ex_i;
       end
-    end else begin
-      ex_next_instr_d = '0;
     end
 
     // we need a valid instruction in the commit stage
@@ -463,37 +474,46 @@ module commit_stage
       exception_o.valid = 1'b0;
     end
 
-    if ((CVA6Cfg.SdtrigIcount && sdtrig_commit_icount_valid_i && sdtrig_commit_icount_nr_instr_i == 'd0)
-    || ((CVA6Cfg.SdtrigEtrigger || CVA6Cfg.SdtrigItrigger) && sdtrig_commit_std_exception_valid_i && commit_instr_i[0].valid)) begin
+    // A commit-time trigger takes its action on the next instruction to
+    // execute: icount once its counter has run out, or an exception/interrupt
+    // trigger at the start of the trap handler. They write 0 to tval.
+    if (commit_instr_i[0].valid && !commit_drop_i[0] && !do_halt
+    && ((CVA6Cfg.SdtrigIcount && sdtrig_commit_icount_valid_i && sdtrig_commit_icount_nr_instr_i == '0)
+    || ((CVA6Cfg.SdtrigEtrigger || CVA6Cfg.SdtrigItrigger) && sdtrig_commit_std_exception_valid_i))) begin
+      exception_o       = '0;
       exception_o.valid = 1'b1;
       exception_o.cause = sdtrig_commit_action_i;
-      exception_o.tval  = (CVA6Cfg.TvalEn) ? commit_instr_i[0].pc : '0;
     end
 
-    if(CVA6Cfg.SdtrigMcontrol6LoadData && ex_next_instr_q.timing && !commit_instr_i[0].ex.timing) begin
-      //there should never be 2 timing bits set one after the other (port 1 and 2) because LSU can only make one mem access at a time
-      exception_o = ex_next_instr_q;
-      exception_o.timing = 1'b0;
-      exception_o.valid = 1'b1;
-      ex_next_instr_d = '0;
+    // The break of a load data trigger is taken on the instruction that
+    // follows its load, which does not commit. It comes before any exception
+    // of that instruction.
+    if (sdtrig_after_pending && commit_instr_i[0].valid && !commit_drop_i[0] && !do_halt) begin
+      exception_o        = sdtrig_after_q;
+      exception_o.valid  = 1'b1;
+      // tells the trigger module the trigger fired after its instruction
+      exception_o.timing = 1'b1;
+      sdtrig_after_d     = '0;
     end
   end
 
-  if (CVA6Cfg.SdtrigMcontrol6LoadData) begin
+  if (CVA6Cfg.SdtrigMcontrol6LoadData) begin : gen_sdtrig_after
     always_ff @(posedge clk_i, negedge rst_ni) begin
       if (!rst_ni) begin
-        ex_next_instr_q.valid  <= 1'b0;
-        ex_next_instr_q.cause  <= '0;
-        ex_next_instr_q.tval   <= '0;
-        ex_next_instr_q.tval2  <= '0;
-        ex_next_instr_q.tinst  <= '0;
-        ex_next_instr_q.gva    <= 1'b0;
-        ex_next_instr_q.timing <= 1'b0;
+        sdtrig_after_q <= '0;
       end else begin
-        ex_next_instr_q <= ex_next_instr_d;
+        sdtrig_after_q <= sdtrig_after_d;
       end
     end
-  end else begin
-    assign ex_next_instr_q = '0;
+  end else begin : gen_no_sdtrig_after
+    assign sdtrig_after_q = '0;
   end
+
+  //pragma translate_off
+  // An instruction never commits while the break of a load data trigger waits for it
+  sdtrig_after_blocks_commit :
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+        sdtrig_after_pending |-> !(commit_ack_o[0] && !commit_drop_i[0]))
+  else $error("[commit_stage] instruction committed before the break of a load data trigger");
+  //pragma translate_on
 endmodule

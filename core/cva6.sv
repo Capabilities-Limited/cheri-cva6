@@ -50,8 +50,12 @@ module cva6
       logic [31:0] tinst;  // transformed instruction information
       logic gva;  // signals when a guest virtual address is written to tval
       logic valid;
-      //timing of exception, timing = 0 : break immediately or timing = 1 break immediatemy AFTER (let current instruction commit but only this one)
+      // Trigger module: the exception is a load data trigger match, which breaks after its
+      // instruction retires (valid is clear until the commit stage takes it on the next one)
       logic timing;
+      // Trigger module: the mcontrol6 triggers that matched, which set their hit bits when
+      // the exception is taken. Zero for every other exception.
+      logic [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_hit;
     },
 
     // cache request ports
@@ -645,19 +649,26 @@ module cva6
   //jvt
   jvt_t jvt;
   // trigger module
-  logic
-      sdtrig_commit_std_exception_valid,
-      sdtrig_sb_std_exception_valid,
-      sdtrig_load_stall,
-      sdtrig_load_cancel,
-      sdtrig_store_stall;
-  logic [CVA6Cfg.XLEN-1:0] sdtrig_decoder_action[CVA6Cfg.NrIssuePorts];
-  logic [CVA6Cfg.XLEN-1:0] sdtrig_load_action, sdtrig_store_action, sdtrig_commit_action;
-  logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_inputs_operand_a;
-  logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_inputs_operand_c;
-  logic sdtrig_lsu_inputs_we, sdtrig_lsu_inputs_valid;
+  logic sdtrig_commit_std_exception_valid;
+  logic [CVA6Cfg.XLEN-1:0] sdtrig_commit_action;
   logic sdtrig_commit_icount_valid;
   logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(CVA6Cfg.NrCommitPorts) : 1)-1:0] sdtrig_commit_icount_nr_instr;
+  // execute match point, one per issue port
+  logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.VLEN-1:0] sdtrig_exec_pc;
+  logic [CVA6Cfg.NrIssuePorts-1:0][31:0] sdtrig_exec_instr;
+  logic [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_instr_valid;
+  exception_t [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_ex;
+  // load/store address and store data match point
+  logic sdtrig_lsu_valid, sdtrig_lsu_is_load, sdtrig_lsu_is_store;
+  logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr;
+  logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data;
+  exception_t sdtrig_lsu_ex;
+  // load data match point
+  logic sdtrig_ld_valid;
+  logic [CVA6Cfg.XLEN-1:0] sdtrig_ld_data;
+  exception_t sdtrig_ld_ex;
+  logic sdtrig_amo_valid;
+  exception_t sdtrig_amo_ex;
 
   riscv::cbie_t mcbie, scbie, hcbie;
   logic mcbcfe, scbcfe, hcbcfe;
@@ -845,8 +856,8 @@ module cva6
           resolved_branch.target_address
       )),
       .mispredict_redirect_i(resolved_branch.is_mispredict),
-      //Trigger Module command signal
-      .sdtrig_decoder_action_i(sdtrig_decoder_action)
+      //Trigger Module execute match
+      .sdtrig_exec_ex_i(sdtrig_exec_ex)
   );
 
   logic [CVA6Cfg.NrWbPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] trans_id_ex_id;
@@ -1199,15 +1210,15 @@ module cva6
       .rvfi_lsu_ctrl_o              (rvfi_lsu_ctrl),
       .rvfi_mem_paddr_o             (rvfi_mem_paddr),
       //Trigger module command signals
-      .sdtrig_load_stall_i          (sdtrig_load_stall),
-      .sdtrig_load_cancel_i         (sdtrig_load_cancel),
-      .sdtrig_load_action_i         (sdtrig_load_action),
-      .sdtrig_store_stall_i         (sdtrig_store_stall),
-      .sdtrig_store_action_i        (sdtrig_store_action),
-      .sdtrig_lsu_inputs_operand_a_o(sdtrig_lsu_inputs_operand_a),
-      .sdtrig_lsu_inputs_operand_c_o(sdtrig_lsu_inputs_operand_c),
-      .sdtrig_lsu_inputs_we_o       (sdtrig_lsu_inputs_we),
-      .sdtrig_lsu_inputs_valid_o    (sdtrig_lsu_inputs_valid)
+      .sdtrig_lsu_valid_o           (sdtrig_lsu_valid),
+      .sdtrig_lsu_vaddr_o           (sdtrig_lsu_vaddr),
+      .sdtrig_lsu_data_o            (sdtrig_lsu_data),
+      .sdtrig_lsu_is_load_o         (sdtrig_lsu_is_load),
+      .sdtrig_lsu_is_store_o        (sdtrig_lsu_is_store),
+      .sdtrig_lsu_ex_i              (sdtrig_lsu_ex),
+      .sdtrig_ld_valid_o            (sdtrig_ld_valid),
+      .sdtrig_ld_data_o             (sdtrig_ld_data),
+      .sdtrig_ld_ex_i               (sdtrig_ld_ex)
   );
 
   // ---------
@@ -1262,10 +1273,12 @@ module cva6
       .sfence_vma_o          (sfence_vma_commit_controller),
       .hfence_vvma_o         (hfence_vvma_commit_controller),
       .hfence_gvma_o         (hfence_gvma_commit_controller),
+      .debug_mode_i                       (debug_mode),
       .sdtrig_commit_std_exception_valid_i(sdtrig_commit_std_exception_valid),
       .sdtrig_commit_icount_valid_i       (sdtrig_commit_icount_valid),
       .sdtrig_commit_action_i             (sdtrig_commit_action),
-      .sdtrig_commit_icount_nr_instr_i    (sdtrig_commit_icount_nr_instr)
+      .sdtrig_commit_icount_nr_instr_i    (sdtrig_commit_icount_nr_instr),
+      .sdtrig_amo_ex_i                    (sdtrig_amo_ex)
   );
 
   assign commit_ack = commit_macro_ack & ~commit_drop_id_commit;
@@ -1274,13 +1287,18 @@ module cva6
   // CSR
   // ---------
 
-  //Trigger Module assignments
-  logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.VLEN-1:0] fetch_sdtrig_pc;
-  logic [CVA6Cfg.NrIssuePorts-1:0][31:0] fetch_sdtrig_instr;
-  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; ++i) begin
-    assign fetch_sdtrig_pc[i] = CVA6Cfg.SdtrigMcontrol6ExecAddr ? fetch_entry_if_id[i].address : '0;
-    assign fetch_sdtrig_instr[i] = CVA6Cfg.SdtrigMcontrol6ExecData ? fetch_entry_if_id[i].instruction : '0;
+  // Trigger module: execute match point. The instruction bits of a compressed
+  // instruction are its 16 bits, zero-extended.
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; ++i) begin : gen_sdtrig_exec
+    assign sdtrig_exec_pc[i] = fetch_entry_if_id[i].address;
+    assign sdtrig_exec_instr[i] = (fetch_entry_if_id[i].instruction[1:0] != 2'b11) ?
+        {16'b0, fetch_entry_if_id[i].instruction[15:0]} : fetch_entry_if_id[i].instruction;
+    assign sdtrig_exec_instr_valid[i] = !fetch_entry_if_id[i].ex.valid;
   end
+  // Trigger module: an AMO or lr returns its value when it commits, on port 0
+  assign sdtrig_amo_valid = CVA6Cfg.RVA && amo_resp.ack &&
+      ariane_pkg::is_amo(commit_instr_id_commit[0].op) &&
+      !(commit_instr_id_commit[0].op inside {AMO_SCW, AMO_SCD});
 
   csr_regfile #(
       .CVA6Cfg           (CVA6Cfg),
@@ -1378,25 +1396,24 @@ module cva6
       .jvt_o                   (jvt),
       //RVFI
       .rvfi_csr_o                         (rvfi_csr),
-      // Trigger Signals
+      // Trigger module
+      .sdtrig_exec_pc_i                   (sdtrig_exec_pc),
+      .sdtrig_exec_instr_i                (sdtrig_exec_instr),
+      .sdtrig_exec_instr_valid_i          (sdtrig_exec_instr_valid),
+      .sdtrig_exec_ex_o                   (sdtrig_exec_ex),
+      .sdtrig_lsu_valid_i                 (sdtrig_lsu_valid),
+      .sdtrig_lsu_vaddr_i                 (sdtrig_lsu_vaddr),
+      .sdtrig_lsu_data_i                  (sdtrig_lsu_data),
+      .sdtrig_lsu_is_load_i               (sdtrig_lsu_is_load),
+      .sdtrig_lsu_is_store_i              (sdtrig_lsu_is_store),
+      .sdtrig_lsu_ex_o                    (sdtrig_lsu_ex),
+      .sdtrig_ld_valid_i                  (sdtrig_ld_valid),
+      .sdtrig_ld_data_i                   (sdtrig_ld_data),
+      .sdtrig_ld_ex_o                     (sdtrig_ld_ex),
+      .sdtrig_amo_valid_i                 (sdtrig_amo_valid),
+      .sdtrig_amo_data_i                  (amo_resp.result[CVA6Cfg.XLEN-1:0]),
+      .sdtrig_amo_ex_o                    (sdtrig_amo_ex),
       .sdtrig_commit_std_exception_valid_o(sdtrig_commit_std_exception_valid),
-      //Decoder/FE <-> Trigger Module
-      .fetch_sdtrig_pc_i                  (fetch_sdtrig_pc),
-      .fetch_sdtrig_instr_i               (fetch_sdtrig_instr),
-      .sdtrig_decoder_action_o            (sdtrig_decoder_action),
-      //Load/Store Unit <-> Trigger Module
-      .sdtrig_lsu_inputs_vaddr_i          (sdtrig_lsu_inputs_operand_a),
-      .sdtrig_lsu_inputs_data_i           (sdtrig_lsu_inputs_operand_c),
-      .sdtrig_lsu_inputs_fu_i             (sdtrig_lsu_inputs_we),
-      .sdtrig_lsu_inputs_valid_i          (sdtrig_lsu_inputs_valid),
-      .sdtrig_load_data_i                 (reg_to_x(load_result_ex_id)),
-      .sdtrig_load_valid_i                (load_valid_ex_id),
-      .sdtrig_load_stall_o                (sdtrig_load_stall),
-      .sdtrig_load_cancel_o               (sdtrig_load_cancel),
-      .sdtrig_load_action_o               (sdtrig_load_action),
-      .sdtrig_store_stall_o               (sdtrig_store_stall),
-      .sdtrig_store_action_o              (sdtrig_store_action),
-      //Commit <- Trigger module
       .sdtrig_commit_icount_valid_o       (sdtrig_commit_icount_valid),
       .sdtrig_commit_action_o             (sdtrig_commit_action),
       .sdtrig_commit_icount_nr_instr_o    (sdtrig_commit_icount_nr_instr)
