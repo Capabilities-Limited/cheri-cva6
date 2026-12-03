@@ -34,17 +34,61 @@ Modified CSRs (Debug action)
 * ``dpc``    : updated with the address of the instruction causing the debug request.
 * ``dcsr``   : some fields are updated like debug entry cause (``CAUSE``)
 
-Priorities
+Where triggers match
+~~~~~~~~~~~~~~~~~~~~
+An ``mcontrol6`` trigger is compared where the value it looks at is known:
 
-All triggers are subject to priority handling. The priority is such : ``Mcontrol6 load data timing:AFTER`` <=> ``Icount`` <=> ``Etrigger`` <=> ``Itrigger`` > ``Mcontrol6 execute address timing:BEFORE`` > ``Mcontrol6 execute data timing:BEFORE`` > ``Mcontrol6 load address timing:BEFORE`` <=> ``Mcontrol6 store address/data timing:BEFORE``.
+* execute address and execute data: in the decoder, on each issue port;
+* load address, store address and store data: on the request the LSU presents
+  to the MMU;
+* load data: on the load result, as it leaves the LSU output register, and on
+  the value an AMO or ``lr`` returns when it commits.
 
-Priorities are handled as such : if multiple triggers request fire at the same time, only the highest priority ones are taken. If multiple triggers request fire in the same priority, all actions within this priority are taken at the same time.
+A match does not change the state of the trigger module. It becomes an
+exception that travels with its instruction in the scoreboard, and names the
+triggers that matched (``exception_t.sdtrig_hit``). Only when the commit stage
+takes that exception are the ``hit`` bits set and the action taken. A match on
+an instruction that is flushed, for example on the wrong path of a branch, has
+no effect.
 
-This order and behaviour fits the RISC-V debug specification chapter 5 (Sdtrig), paragraph 5.3 (Priority).
+The breakpoint of an execute trigger comes before any exception of the fetch
+or of the PCC check. The breakpoint of a load/store address or store data
+trigger is raised before translation: the access never reaches memory, and it
+comes before misaligned, CHERI, page and access faults.
 
-Precision
+Timing
+~~~~~~
+All ``mcontrol6`` matches fire before their instruction (``{hit1, hit0} = 1``,
+``mepc``/``dpc`` is the matching instruction), except the load data match. The
+value it compares is only known once the load has returned, so it fires just
+after the load (``{hit1, hit0} = 3``): the load writes its destination, then
+the commit stage takes the break on the next instruction, before that
+instruction executes, and ``mepc``/``dpc`` is that next instruction.
 
-All triggers are precise which means ``mepc`` will always correspond to the matching instruction, except ``mcontrol6 load data`` trigger type, which updates ``mepc`` with the immediately-next instruction for physics related reasons(impossible to match on a load result if result is not obtained yet, which implies the execution of the whole instruction hence breaking on the next instruction to commit the result of the load instead of losing the data).
+``icount``, ``etrigger`` and ``itrigger`` take their action on the next valid
+instruction the commit stage sees, with ``mtval`` = 0.
+
+Chains
+~~~~~~
+A chain fires only when all of its triggers match the same instruction at the
+same match point (for example execute address with execute data, or load
+address with store data on an AMO). A chain that mixes match points, such as
+execute address with load address, never fires. The last trigger cannot set
+``chain``, and a trigger with ``dmode`` = 0 cannot chain into one with
+``dmode`` = 1.
+
+When several groups fire on the same instruction and one of them has
+``action`` = 1, the hart enters Debug Mode and only the groups with
+``action`` = 1 report a hit.
+
+Native triggers
+~~~~~~~~~~~~~~~
+A trigger with ``action`` = 0 does not match in M-mode while ``mstatus.MIE`` = 0,
+or in S-mode while ``mstatus.SIE`` = 0 when breakpoint exceptions are delegated
+to S-mode. A breakpoint from a trigger with ``action`` = 0 is a breakpoint
+exception: ``dcsr.ebreak*`` only send ``ebreak`` instructions to Debug Mode.
+
+No trigger matches in Debug Mode.
 
 Icount
 ------
@@ -162,7 +206,7 @@ A match occurs if:
 
 Every trigger must match and the only action taken is last trigger's action.
 
-Since priorities are taken into account, multiple trigger timings exist within ``mcontrol6`` type trigger and the CVA6 is a pipeline, it is necessary for the trigger chain to fire that the earliest events in terms of pipeline stages must be located on the lowest indexes, e.g. for a trigger chain on a load data instruction the order must be : execute address (pc check) > load address > load data because these events happen in that order in the pipeline.
+See `Chains`_: the triggers of a chain must all match at the same match point.
 
 On match:
 - The configured ``action`` is executed.
