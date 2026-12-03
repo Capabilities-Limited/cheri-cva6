@@ -1,0 +1,93 @@
+# ECC in the Caches and the CHERI Tag Controller
+
+CVA6-CHERI can protect the L1 data cache (D$), the instruction cache (I$) and the CHERI tag controller's tag caches with SECDED ECC (single error correct, double error detect).
+All three are HPDcache instances and rely on HPDCache ECC support.
+
+## Configuration
+- `CVA6Cfg.DcacheEccEnable` turns on ECC in the D$, the I$ and the tag controller (`ecc_en`).
+  There is no separate I$ switch.
+- `DcacheEccScrubberEnable` (background scrubber) is off; the scrubber configuration is not currently well tested.
+- ECC requires the HPDcache `lowLatency` mode.
+
+## What is protected
+| Structure | Code |
+|---|---|
+| Directory (tag and state), every cache | One SECDED code per way's entry (e.g. 8 codes per set in an 8-way cache) |
+| D$ data | Hsiao SECDED (72,64) per 64-bit chunk; a 128-bit capability word is two codes |
+| D$ user bits (capability tags) | One SECDED code per tag bit |
+| I$ data | Hsiao SECDED (72,64) per 64-bit word |
+| Tag-cache data (capability tags) | One Hsiao SECDED (72,64) code per 64-bit row of 64 one-bit tags |
+
+The MSHRs, replay table, write buffer and refill FIFOs are not protected.
+
+## Correctable errors
+When a correctible error is detected, the request waits in the replay table while the error handler writes the corrected directory entry, data row and tags back to the RAMs; the request is then replayed, reading the corrected data.
+D$ errors are counted in the `CSR_DCACHE` (0x7C1) counters: directory and data, correctable (and also uncorrectable), 4 bits each, saturating, clearable by writing the CSR.
+I$ and tag-cache errors are not currently counted anywhere.
+A permanent fault that keeps producing correctable errors replays the request forever (livelock).
+
+## Uncorrectable errors in the D$ and I$
+The handling depends on where the error is and whether the line is dirty.
+
+| Error | Clean line | Dirty line (D$ only) |
+|---|---|---|
+| Data or user (capability tags) | Line invalidated and refetched; transparent. Counted as *correctable*. | Line written back with the bad words as **zero** and their tags cleared, then invalidated. The request gets an error. |
+| Directory | D$: the request gets an error; the line is invalidated. I$: invalidated and refetched; transparent. | The request gets an error; the line is invalidated **without write-back** (its dirty data is lost). |
+
+A capability tag that cannot be corrected always reads as 0, so a memory fault cannot create a tag.
+
+How the error reaches the core (D$):
+- **Loads:** exception cause 19 (`HARDWARE_ERROR`), with `tval` set to the load address.
+- **Stores:** no exception. The store is **dropped silently**; only the CSR counter records it.
+- **AMOs:** no exception; the AMO completes without updating memory.
+- **Page-table walks:** the error is ignored and the walker uses the returned data.
+
+The I$ only raises instruction access faults for bus errors; ECC errors in the I$ are always recovered by refetching.
+
+Errors found when a dirty line is evicted or flushed are not reported: the bad words are written to memory as zeros with no exception or count.
+
+### Over-reporting
+An access can fail because of a fault in data it did not ask for:
+- **Directory:** every way of the set is checked, so an uncorrectable directory error in *any* way fails the access, even if it hit in another way.
+- **Data:** the same word index is checked in every valid way, so an uncorrectable error in another *dirty* way of the set fails a load or a partial store.
+- **Capability tags:** the tags of the whole line are checked in every valid way, so a tag error anywhere in a dirty line of the set fails a load or a partial store.
+
+Errors in clean ways only cause a replay.
+
+Stores and AMOs follow these rules but are dropped instead of failing.
+Only partial ones (narrower than a 64-bit ECC word) read the data RAM.
+A full-word store or AMO checks only the directory, so data and tag errors never affect it, in any way.
+A full-word store that hits the bad word overwrites it with a fresh code, which repairs it.
+Bad words elsewhere in the line stay until a later read finds them.
+
+## The tag controller
+The tag caches are write-back HPDcaches with the same rules as the D$, so uncorrectable errors in a dirty line or a directory entry produce an error response.
+The tag controller turns that into an AXI `SLVERR`:
+- **Reads:** every beat of the transaction gets `SLVERR`, with the memory data and tag 0. A memory error on the beat takes precedence.
+  A root-cache error stops the walk (no leaf lookup).
+- **Writes:** the `B` response is `SLVERR`, overriding any memory error; the memory data is still written.
+  After a root-cache read error the controller cannot tell whether a leaf exists. A write that clears tags writes the leaf; a write that sets a tag writes the root bit and a new zeroed leaf line, which may clear up to 255 other tags in that 4 KiB region. This avoids leaving a stale tag set.
+
+In the core, `SLVERR` on a refill becomes a `HARDWARE_ERROR` exception on the load.
+`SLVERR` on a write-back from the core is ignored, so tag write errors never reach the core.
+
+Over-reporting is coarser than in the D$:
+- One code covers 64 tags: 1 KiB of memory for a leaf row, 256 KiB for a root row.
+  An access to any of them sees the error.
+- Directory and dirty-data errors in other ways of the set fail unrelated accesses, as in the D$.
+- Only the first access gets `SLVERR`.
+  The row is then written back as zeros, so later reads silently return tag 0: up to 256 KiB of tags for a root row.
+
+Errors with no reporting path are dropped:
+- Root-table initialisation ignores its write responses; a failed initialisation write leaves the row unwritten.
+- Flushes (`FLUSH_INVAL_ALL`) always respond without error.
+- Evictions write a row with an uncorrectable error back as zeros, clearing its 64 tags.
+- Error responses to eviction writes to memory are discarded.
+
+There is no ECC counter, status bit or interrupt in the tag controller (the cache error events are unconnected, and the configuration error output is not connected at the top level).
+
+## Known gaps
+- Stores, AMOs and page-table walks do not report uncorrectable errors.
+- A directory error in a dirty line loses its data; for a tag-cache leaf line, the older copy in memory can bring back a cleared tag.
+- I$ and tag-cache errors are not counted, and there is no error interrupt.
+- A permanent correctable fault livelocks the request.
