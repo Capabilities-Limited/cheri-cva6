@@ -110,8 +110,8 @@ module decoder
     output logic [31:0] orig_instr_o,
     // Is a control flow instruction - ISSUE_STAGE
     output logic is_control_flow_instr_o,
-    // Exception request - TRIGGER MODULE
-    input logic [CVA6Cfg.XLEN-1:0] sdtrig_decoder_action_i,
+    // Execute trigger match on this instruction - TRIGGER MODULE
+    input exception_t sdtrig_exec_ex_i,
     // The int_mode for the next instruction - FRONTEND
     output logic int_mode_o
 );
@@ -2161,16 +2161,11 @@ module decoder
     instruction_o.ex = ex_i;
     orig_instr_o = '0;
 
-    if ((CVA6Cfg.SdtrigMcontrol6ExecAddr || CVA6Cfg.SdtrigMcontrol6ExecData) && (sdtrig_decoder_action_i != '0)) begin
-      // this exception is valid
-      instruction_o.ex.valid = 1'b1;
-      // set cause
-      instruction_o.ex.cause = sdtrig_decoder_action_i;
-      // set tval
-      instruction_o.ex.tval  = (CVA6Cfg.TvalEn) ? instruction_o.pc : '0;
-      // set gva bit
+    // An execute trigger match comes before the instruction executes. Its
+    // breakpoint has a higher priority than any exception of the fetch.
+    if ((CVA6Cfg.SdtrigMcontrol6ExecAddr || CVA6Cfg.SdtrigMcontrol6ExecData) && sdtrig_exec_ex_i.valid) begin
+      instruction_o.ex = sdtrig_exec_ex_i;
       if (CVA6Cfg.RVH) instruction_o.ex.gva = v_i;
-      else instruction_o.ex.gva = 1'b0;
     end  // look if we didn't already get an exception in any previous
          // stage - we should not overwrite it as we retain order regarding the exception
     else if (~ex_i.valid) begin
@@ -2312,5 +2307,9 @@ module decoder
       instruction_o.ex.valid = 1'b1;
       instruction_o.ex.cause = riscv::DEBUG_REQUEST;
     end
+    // An interrupt or a debug request taken in place of an execute trigger
+    // match leaves the trigger hit bits alone
+    if (!(instruction_o.ex.cause inside {riscv::BREAKPOINT, riscv::DEBUG_TRIGGER}))
+      instruction_o.ex.sdtrig_hit = '0;
   end
 endmodule

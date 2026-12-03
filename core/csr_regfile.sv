@@ -210,29 +210,28 @@ module csr_regfile
     output rvfi_probes_csr_t rvfi_csr_o,
     //jvt output
     output jvt_t jvt_o,
-    // trigger module signals
-    input logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_inputs_vaddr_i,
-    input logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_inputs_data_i,
-    input logic sdtrig_lsu_inputs_fu_i,
-    input logic sdtrig_lsu_inputs_valid_i,
-    input logic [CVA6Cfg.XLEN-1:0] sdtrig_load_data_i,
-    input logic sdtrig_load_valid_i,
-
-    //LSU <-> trigger module commmunication
-    output logic sdtrig_load_stall_o,
-    output logic sdtrig_load_cancel_o,
-    output logic [CVA6Cfg.XLEN-1:0] sdtrig_load_action_o,
-    output logic sdtrig_store_stall_o,
-    output logic [CVA6Cfg.XLEN-1:0] sdtrig_store_action_o,
-
-    //Decoder/fetch <-> trigger module communication
-    input logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.VLEN-1:0] fetch_sdtrig_pc_i,
-    input logic [CVA6Cfg.NrIssuePorts-1:0][31:0] fetch_sdtrig_instr_i,
-    output logic [CVA6Cfg.XLEN-1:0] sdtrig_decoder_action_o[CVA6Cfg.NrIssuePorts],
-
-    //Commit <- trigger module
+    // Trigger module: execute match point, one per issue port
+    input logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.VLEN-1:0] sdtrig_exec_pc_i,
+    input logic [CVA6Cfg.NrIssuePorts-1:0][31:0] sdtrig_exec_instr_i,
+    input logic [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_instr_valid_i,
+    output exception_t [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_ex_o,
+    // Trigger module: load/store address and store data match point
+    input logic sdtrig_lsu_valid_i,
+    input logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr_i,
+    input logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data_i,
+    input logic sdtrig_lsu_is_load_i,
+    input logic sdtrig_lsu_is_store_i,
+    output exception_t sdtrig_lsu_ex_o,
+    // Trigger module: load data match point
+    input logic sdtrig_ld_valid_i,
+    input logic [CVA6Cfg.XLEN-1:0] sdtrig_ld_data_i,
+    output exception_t sdtrig_ld_ex_o,
+    input logic sdtrig_amo_valid_i,
+    input logic [CVA6Cfg.XLEN-1:0] sdtrig_amo_data_i,
+    output exception_t sdtrig_amo_ex_o,
+    // Trigger module: actions the commit stage takes
     output logic sdtrig_commit_icount_valid_o,
-    output logic [$clog2(CVA6Cfg.NrCommitPorts)-1:0] sdtrig_commit_icount_nr_instr_o,
+    output logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(CVA6Cfg.NrCommitPorts) : 1)-1:0] sdtrig_commit_icount_nr_instr_o,
     output logic [CVA6Cfg.XLEN-1:0] sdtrig_commit_action_o,
     output logic sdtrig_commit_std_exception_valid_o
 );
@@ -426,11 +425,6 @@ module csr_regfile
   logic tselect_we, tdata1_we, tdata2_we, tdata3_we;
   logic flush_from_tm;
   logic sdtrig_commit_std_exception_valid;
-  //Trigger module helpers
-  logic sdtrig_etrigger_context_saved_valid;
-  logic [CVA6Cfg.XLEN-1:0] sdtrig_etrigger_context_mepc;
-  logic [CVA6Cfg.XLEN-1:0] sdtrig_etrigger_context_mcause;
-  logic [CVA6Cfg.XLEN-1:0] sdtrig_etrigger_context_mtval;
 
   // Construct menvcfg from consistuent registers
   logic [CVA6Cfg.XLEN-1:0] menvcfg;
@@ -609,9 +603,20 @@ module csr_regfile
         else read_access_exception = 1'b1;
         riscv::CSR_TINFO: begin
           if (CVA6Cfg.Sdtrig) begin
+            // trigger info: version 1 and the supported types icount = 3,
+            // itrigger = 4, etrigger = 5, mcontrol6 = 6, disabled = 15
             csr_rdata = {
-              {CVA6Cfg.XLEN - 32{1'b0}}, 8'h1, 8'h0, 16'b1000_0000_0111_1000
-            };  // trigger info:icount = 3, itrigger = 4, etrigger = 5, mcontrol6 = 6, disable = 15
+              {CVA6Cfg.XLEN - 32{1'b0}},
+              8'h1,
+              8'h0,
+              1'b1,
+              8'b0,
+              CVA6Cfg.SdtrigMcontrol6,
+              CVA6Cfg.SdtrigEtrigger,
+              CVA6Cfg.SdtrigItrigger,
+              CVA6Cfg.SdtrigIcount,
+              3'b0
+            };
           end else begin
             read_access_exception = 1'b1;
           end
@@ -1374,8 +1379,8 @@ module csr_regfile
     end
     mip_d = mip_q;
     mie_d = mie_q;
-    mepc_d       = (CVA6Cfg.SdtrigEtrigger && sdtrig_etrigger_context_saved_valid && mret) ? sdtrig_etrigger_context_mepc : mepc_q;
-    mcause_d     = (CVA6Cfg.SdtrigEtrigger && sdtrig_etrigger_context_saved_valid && mret) ? sdtrig_etrigger_context_mcause : mcause_q;
+    mepc_d       = mepc_q;
+    mcause_d     = mcause_q;
     mcounteren_d = mcounteren_q;
     mscratch_d   = mscratch_q;
     if (CVA6Cfg.CheriPresent) mtid_d = mtid_q;
@@ -1630,6 +1635,7 @@ module csr_regfile
           if (CVA6Cfg.Sdtrig && CVA6Cfg.SdtrigSupportTextra) begin
             tdata3_to_tm = csr_wdata;
             tdata3_we    = csr_we;
+            flush_o      = flush_from_tm;
           end else begin
             update_access_exception = 1'b1;
           end
@@ -1637,9 +1643,15 @@ module csr_regfile
         riscv::CSR_SCONTEXT: begin
           if (CVA6Cfg.Sdtrig && CVA6Cfg.SdtrigSupportTextra) begin
             scontext_d = {{CVA6Cfg.XLEN - 32{1'b0}}, csr_wdata[31:0]};
+            // the context the triggers match changed: refetch what they matched
+            flush_o    = 1'b1;
           end else begin
             update_access_exception = 1'b1;
           end
+        end
+        // tinfo has only read-only fields: a write is ignored
+        riscv::CSR_TINFO: begin
+          if (!CVA6Cfg.Sdtrig) update_access_exception = 1'b1;
         end
         // virtual supervisor registers
         riscv::CSR_VSSTATUS: begin
@@ -2097,6 +2109,8 @@ module csr_regfile
                              ((CVA6Cfg.CheriPresent ? 1 : 0) << cva6_cheri_pkg::CAP_LOAD_CAPABILITY_FAULT) |
                              ((CVA6Cfg.CheriPresent ? 1 : 0) << cva6_cheri_pkg::CAP_STORE_AMO_PAGE_FAULT);
             medeleg_d = (medeleg_q & ~mask) | (csr_wdata & mask);
+            // where breakpoints go decides which triggers can match (native triggers)
+            if (CVA6Cfg.Sdtrig) flush_o = 1'b1;
           end else begin
             update_access_exception = 1'b1;
           end
@@ -2200,8 +2214,7 @@ module csr_regfile
         end
         riscv::CSR_MCAUSE: mcause_d = csr_wdata;
         riscv::CSR_MTVAL: begin
-          if (CVA6Cfg.TvalEn)
-            mtval_d = (CVA6Cfg.SdtrigEtrigger && sdtrig_etrigger_context_saved_valid && mret) ? sdtrig_etrigger_context_mtval : csr_wdata;
+          if (CVA6Cfg.TvalEn) mtval_d = csr_wdata;
         end
         riscv::CSR_MTINST:
         if (CVA6Cfg.RVH) mtinst_d = {{CVA6Cfg.XLEN - 32{1'b0}}, csr_wdata[31:0]};
@@ -2577,7 +2590,7 @@ module csr_regfile
     trap_to_v = 1'b0;
     // Exception is taken and we are not in debug mode
     // exceptions in debug mode don't update any fields
-    if ((CVA6Cfg.DebugEn && !debug_mode_q && ex_i.cause != riscv::DEBUG_REQUEST && ex_i.valid) || (!CVA6Cfg.DebugEn && ex_i.valid)) begin
+    if ((CVA6Cfg.DebugEn && !debug_mode_q && !(ex_i.cause inside {riscv::DEBUG_REQUEST, riscv::DEBUG_TRIGGER}) && ex_i.valid) || (!CVA6Cfg.DebugEn && ex_i.valid)) begin
       // do not flush, flush is reserved for CSR writes with side effects
       flush_o = 1'b0;
       // figure out where to trap to
@@ -2740,8 +2753,9 @@ module csr_regfile
     // we are currently not in debug mode and could potentially enter
     if (CVA6Cfg.DebugEn && !debug_mode_q) begin
 
-      // caused by a breakpoint
-      if (ex_i.valid && ex_i.cause == riscv::BREAKPOINT) begin
+      // caused by an ebreak. A trigger with action=0 raises a breakpoint
+      // exception too, which dcsr.ebreak* do not send to Debug Mode.
+      if (ex_i.valid && ex_i.cause == riscv::BREAKPOINT && !(CVA6Cfg.Sdtrig && ex_i.sdtrig_hit != '0)) begin
         automatic logic do_ebreak;
         do_ebreak = 1'b0;
         // check that we actually want to enter debug depending on the privilege level we are currently in
@@ -2773,6 +2787,12 @@ module csr_regfile
         debug_mode_d = 1'b1;
         // save the cause as external debug request
         dcsr_d.cause = ariane_pkg::CauseRequest;
+      end
+
+      // a trigger with action=1 fired
+      if (CVA6Cfg.Sdtrig && ex_i.valid && ex_i.cause == riscv::DEBUG_TRIGGER) begin
+        debug_mode_d = 1'b1;
+        dcsr_d.cause = ariane_pkg::CauseTrigger;
       end
 
       // single step enable and we just retired an instruction or took an exception
@@ -3156,9 +3176,7 @@ module csr_regfile
   // CSR Exception Control
   // ----------------------
   always_comb begin : exception_ctrl
-    csr_exception_o = {
-      {CVA6Cfg.XLEN{1'b0}}, {CVA6Cfg.XLEN{1'b0}}, {CVA6Cfg.GPLEN{1'b0}}, {32{1'b0}}, 1'b0, 1'b0
-    };
+    csr_exception_o = '0;
     csr_exception_o.cause = riscv::ILLEGAL_INSTR;
     // we don't set the tval field as this will be set by the commit stage
     // this spares the extra wiring from commit to CSR and back to commit
@@ -3675,21 +3693,12 @@ module csr_regfile
       ) trigger_module_i (
           .clk_i,
           .rst_ni,
-          .commit_ack_i                       (commit_ack_i),
-          .ex_i                               (ex_i),
-          .sdtrig_lsu_inputs_vaddr_i          (sdtrig_lsu_inputs_vaddr_i),
-          .fetch_sdtrig_instr_i               (fetch_sdtrig_instr_i),
-          .sdtrig_lsu_inputs_data_i           (sdtrig_lsu_inputs_data_i),
-          .sdtrig_lsu_inputs_fu_i             (sdtrig_lsu_inputs_fu_i),
-          .sdtrig_lsu_inputs_valid_i          (sdtrig_lsu_inputs_valid_i),
-          .sdtrig_load_data_i                 (sdtrig_load_data_i),
-          .sdtrig_load_valid_i                (sdtrig_load_valid_i),
           .priv_lvl_i                         (priv_lvl_o),
+          .v_i                                (v_o),
           .debug_mode_i                       (debug_mode_q),
-          .mret_i                             (mret),
-          .sret_i                             (sret),
-          .instr_count_d                      (instret_d[13:0]),
-          .instr_count_q                      (instret_q[13:0]),
+          .mstatus_mie_i                      (mstatus_q.mie),
+          .mstatus_sie_i                      (mstatus_q.sie),
+          .medeleg_breakpoint_i               (CVA6Cfg.RVS && medeleg_q[riscv::BREAKPOINT[$clog2(CVA6Cfg.XLEN)-1:0]]),
           .scontext_i                         (scontext_q),
           .tselect_i                          (tselect_to_tm),
           .tdata1_i                           (tdata1_to_tm),
@@ -3704,43 +3713,41 @@ module csr_regfile
           .tdata2_o                           (tdata2_from_tm),
           .tdata3_o                           (tdata3_from_tm),
           .flush_o                            (flush_from_tm),
-          .mepc_i                             (mepc_d),
-          .mcause_i                           (mcause_d),
-          .mtval_i                            (mtval_d),
-          .etrigger_context_saved_valid_o     (sdtrig_etrigger_context_saved_valid),
-          .etrigger_context_mepc_o            (sdtrig_etrigger_context_mepc),
-          .etrigger_context_mcause_o          (sdtrig_etrigger_context_mcause),
-          .etrigger_context_mtval_o           (sdtrig_etrigger_context_mtval),
+          .exec_pc_i                          (sdtrig_exec_pc_i),
+          .exec_instr_i                       (sdtrig_exec_instr_i),
+          .exec_instr_valid_i                 (sdtrig_exec_instr_valid_i),
+          .exec_ex_o                          (sdtrig_exec_ex_o),
+          .lsu_valid_i                        (sdtrig_lsu_valid_i),
+          .lsu_vaddr_i                        (sdtrig_lsu_vaddr_i),
+          .lsu_data_i                         (sdtrig_lsu_data_i),
+          .lsu_is_load_i                      (sdtrig_lsu_is_load_i),
+          .lsu_is_store_i                     (sdtrig_lsu_is_store_i),
+          .lsu_ex_o                           (sdtrig_lsu_ex_o),
+          .ld_valid_i                         (sdtrig_ld_valid_i),
+          .ld_data_i                          (sdtrig_ld_data_i),
+          .ld_ex_o                            (sdtrig_ld_ex_o),
+          .amo_valid_i                        (sdtrig_amo_valid_i),
+          .amo_data_i                         (sdtrig_amo_data_i),
+          .amo_ex_o                           (sdtrig_amo_ex_o),
+          .commit_ack_i                       (commit_ack_i),
+          .ex_i                               (ex_i),
           .sdtrig_commit_std_exception_valid_o(sdtrig_commit_std_exception_valid),
-          .fetch_sdtrig_pc_i                  (fetch_sdtrig_pc_i),
-          .sdtrig_decoder_action_o            (sdtrig_decoder_action_o),
-          .sdtrig_load_stall_o                (sdtrig_load_stall_o),
-          .sdtrig_load_cancel_o               (sdtrig_load_cancel_o),
-          .sdtrig_load_action_o               (sdtrig_load_action_o),
-          .sdtrig_store_stall_o               (sdtrig_store_stall_o),
-          .sdtrig_store_action_o              (sdtrig_store_action_o),
           .sdtrig_commit_icount_valid_o       (sdtrig_commit_icount_valid_o),
           .sdtrig_commit_action_o             (sdtrig_commit_action_o),
           .sdtrig_commit_icount_nr_instr_o    (sdtrig_commit_icount_nr_instr_o)
       );
-    end else begin
+    end else begin : tm_gen_disabled
       assign tdata1_from_tm = '0;
       assign tdata2_from_tm = '0;
       assign tdata3_from_tm = '0;
       assign tselect_from_tm = '0;
-      assign flush_from_tm = 0;
-      assign sdtrig_commit_std_exception_valid = '0;
-      assign sdtrig_etrigger_context_saved_valid = '0;
-      assign sdtrig_etrigger_context_mepc = '0;
-      assign sdtrig_etrigger_context_mcause = '0;
-      assign sdtrig_etrigger_context_mtval = '0;
-      for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) assign sdtrig_decoder_action_o[i] = '0;
-      assign sdtrig_load_stall_o = '0;
-      assign sdtrig_load_cancel_o = '0;
-      assign sdtrig_load_action_o = '0;
-      assign sdtrig_store_stall_o = '0;
-      assign sdtrig_store_action_o = '0;
-      assign sdtrig_commit_icount_valid_o = '0;
+      assign flush_from_tm = 1'b0;
+      assign sdtrig_commit_std_exception_valid = 1'b0;
+      assign sdtrig_exec_ex_o = '0;
+      assign sdtrig_lsu_ex_o = '0;
+      assign sdtrig_ld_ex_o = '0;
+      assign sdtrig_amo_ex_o = '0;
+      assign sdtrig_commit_icount_valid_o = 1'b0;
       assign sdtrig_commit_action_o = '0;
       assign sdtrig_commit_icount_nr_instr_o = '0;
     end

@@ -15,6 +15,7 @@ module mstatus_wpri_test;
     logic gva;
     logic valid;
     logic timing;
+    logic [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_hit;
   } exception_t;
 
   typedef struct packed {
