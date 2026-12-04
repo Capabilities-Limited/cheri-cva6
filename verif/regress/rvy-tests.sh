@@ -11,8 +11,13 @@
 # failing case), and prints a TAP stream on the console (HTIF and the UART), which this script
 # keeps in each run.log and uses to name the failing cases.
 #
+# The model is built with the Verilator and Spike (for fesvr) versions the repository pins, which
+# verif/regress/install-verilator.sh and install-spike.sh build into tools/ the first time (this
+# takes a while), as the other regression scripts do. Older Verilators, such as the 5.020 packaged
+# by Ubuntu 24.04, cannot build the design.
+#
 # Usage (from anywhere in the repository):
-#   RISCV=<toolchain/fesvr install prefix> verif/regress/rvy-tests.sh [test-name ...]
+#   RISCV=<RISC-V toolchain install prefix> verif/regress/rvy-tests.sh [test-name ...]
 # With no test names, every applicable test is run.
 # Optional environment:
 #   TARGET        configuration (default cv64a6_imafdczcheri_sv39_hpdcache_wb)
@@ -22,6 +27,8 @@
 #   RVY_TIMEOUT   cycles before a test is considered hung (default 5000000)
 #   JOBS          tests run in parallel (default: number of CPUs)
 #   SKIP_BUILD=1  reuse the model already built in $OUT/sim
+#   RVY_SYSTEM_TOOLS=1  use the verilator on PATH and the fesvr in $RISCV (or MAKE_ARGS) instead
+#                 of the pinned versions in tools/
 #   MAKE_ARGS     extra arguments for "make verilate", evaluated by the shell so that values
 #                 can be quoted (e.g. MAKE_ARGS='sim-c-files="a.cpp b.cc"' for a local fesvr)
 
@@ -30,7 +37,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SUITE=$ROOT/verif/tests/basic-rvy-tests
 SRC=$SUITE/src
-: "${RISCV:?RISCV must point at the RISC-V toolchain/fesvr install prefix}"
+: "${RISCV:?RISCV must point at the RISC-V toolchain install prefix}"
 TARGET=${TARGET:-cv64a6_imafdczcheri_sv39_hpdcache_wb}
 OUT=${OUT:-$ROOT/build/rvy-tests}
 TIMEOUT=${RVY_TIMEOUT:-5000000}
@@ -109,6 +116,18 @@ done
 
 # Build the model
 if [ "${SKIP_BUILD:-0}" != 1 ]; then
+  if [ "${RVY_SYSTEM_TOOLS:-0}" != 1 ]; then
+    # The install scripts put the pinned Verilator first on PATH, and Spike (with fesvr) in
+    # tools/spike, where the Makefile looks for it. They are not written for `set -u`.
+    echo "[rvy-tests] setting up the pinned Verilator and Spike in tools/ (log: $OUT/install-tools.log)"
+    set +u
+    export NUM_JOBS=${NUM_JOBS:-$JOBS}
+    { source "$ROOT/verif/regress/install-verilator.sh" && source "$ROOT/verif/regress/install-spike.sh"; } \
+      > "$OUT/install-tools.log" 2>&1 || { echo "[rvy-tests] tool setup FAILED"; tail -20 "$OUT/install-tools.log"; exit 1; }
+    set -u
+    cd "$ROOT"
+  fi
+  echo "[rvy-tests] using $(verilator --version 2>/dev/null | head -1)"
   echo "[rvy-tests] building $TARGET (log: $OUT/build.log)"
   rm -rf "$OUT/sim"
   (cd "$ROOT" && eval make verilate RISCV='"$RISCV"' target='"$TARGET"' ver-library='"$OUT/sim"' \
