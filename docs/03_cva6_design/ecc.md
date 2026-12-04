@@ -110,3 +110,8 @@ Its configuration error output is not connected at the top level.
 - A directory error in a dirty line loses its data; for a tag-cache leaf line, the older copy in memory can bring back a cleared tag.
 - I$ and tag-cache errors are not counted in a CSR, and there is no error interrupt; the SoC must watch the error signals.
 - A permanent correctable fault livelocks the request.
+
+## Testing
+- `verif/regress/ecc-fault-inj.sh` runs dhrystone on the Verilator test harness with random single- and double-bit faults injected into the cache SRAMs (`HPDCACHE_FAULT_INJ`).
+  It checks the error signals and the `CSR_DCACHE` counters against each other, that single faults and I$ faults are recovered, and that uncorrectable D$ and tag-cache faults end in `HARDWARE_ERROR`.
+- The HPDcache testbench (`core/cache_subsystem/hpdcache/rtl/tb`) tests the caches on their own, with fault injection (`CONF_HPDCACHE_TEST_FAULT_INJ`).

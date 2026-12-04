@@ -53,7 +53,11 @@
 // allow modulus.  You can also use a double, if you wish.
 static vluint64_t main_time = 0;
 
-static const char *verilog_plusargs[] = {"jtag_rbb_enable", "time_out", "debug_disable"};
+// Accepted Verilog plusargs (prefix match, null-terminated), including HPDcache ECC fault
+// injection (when built with defines=HPDCACHE_FAULT_INJ) and Verilator runtime options (e.g.
+// +verilator+seed+<n>)
+static const char *verilog_plusargs[] = {"jtag_rbb_enable", "time_out", "debug_disable",
+                                         "hpdcache_fi_", "verilator+", 0};
 
 extern dtm_t* dtm;
 extern remote_bitbang_t * jtag;
