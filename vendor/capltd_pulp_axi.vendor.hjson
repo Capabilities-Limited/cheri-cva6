@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Capabilities Limited.
+// SPDX-License-Identifier: SHL-0.51
+
+{
+    // Name of the project
+    name: "capltd_pulp_axi",
+
+    // Target directory: relative to the location of this script.
+    target_dir: "capltd/pulp_axi",
+
+    // Upstream repository: Capabilities Limited additions to pulp-platform/axi
+    // (`axi_hazard_filter`, beat-limiting `axi_throttle`, `axi_burst_splitter_gran`), ported to
+    // axi v0.31 and the common_cells v1 naming used by vendor/pulp-platform.
+    upstream: {
+        // URL
+        url: "https://github.com/Capabilities-Limited/pulp_axi.git",
+        // revision: head of branch `axi_cheri_tag_controller_ordering_dependencies`, as used by
+        // vendor/capltd/axi_cheri_tagcontroller (its Bender.lock)
+        rev: "54ab654b8ee1932f6e01c9814990b06d48497447",
+    }
+
+    // Exclusions from upstream content
+    exclude_from_upstream: [
+        // Only used by Bender-based consumers (e.g. axi_cheri_tagcontroller).
+        "Bender.yml",
+        // Provided by vendor/pulp-platform/common_cells (v1.40.0); this copy is identical.
+        "src/stream_throttle.sv",
+    ]
+}
