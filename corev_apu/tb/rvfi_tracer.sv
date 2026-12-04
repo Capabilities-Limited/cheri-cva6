@@ -105,15 +105,43 @@ module rvfi_tracer #(
 
   assign end_of_test_o = end_of_test_q;
 
+  //  End of test, through the HTIF tohost register. tohost is 64 bits: the payload in [47:0], the
+  //  command in [55:48] and the device in [63:56]. Device 0, command 0 with payload bit 0 set is
+  //  an exit, with the exit code in payload[47:1]. Any other device/command (e.g. a console
+  //  character: device 1, command 1) is not an exit.
+  //  A 64-bit store is decided at once. A 32-bit store to the low word is held pending until the
+  //  upper word is written: a zero upper word confirms the exit (riscv-tests, basic-rvy-tests),
+  //  a non-zero one cancels it (console output). Older riscv-tests never write the upper word, but
+  //  store the same low word in a loop: storing the pending low word again also confirms it.
+  logic        htif_pending_d, htif_pending_q;
+  logic [31:0] htif_low_d, htif_low_q;
+
   always_comb begin
+    end_of_test_d  = end_of_test_q;
+    htif_pending_d = htif_pending_q;
+    htif_low_d     = htif_low_q;
+
     for (int i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
-      if (rvfi_i[i].valid) begin
-        if (rvfi_i[i].mem_wmask != 0) begin
-          if (TOHOST_ADDR != '0 &&
-              rvfi_i[i].mem_paddr == TOHOST_ADDR &&
-              rvfi_i[i].mem_wdata[0] == 1'b1) begin
-            end_of_test_d = rvfi_i[i].mem_wdata[31:0];
+      if (rvfi_i[i].valid && (rvfi_i[i].mem_wmask != 0) && (TOHOST_ADDR != '0)) begin
+        if (rvfi_i[i].mem_paddr == TOHOST_ADDR) begin
+          if (rvfi_i[i].mem_wmask[7:4] != 0) begin
+            //  64-bit store: an exit if device and command are 0
+            if (rvfi_i[i].mem_wdata[0] && (rvfi_i[i].mem_wdata[63:48] == 0))
+              end_of_test_d = rvfi_i[i].mem_wdata[31:0];
+            htif_pending_d = 1'b0;
+          end else if (htif_pending_d && (rvfi_i[i].mem_wdata[31:0] == htif_low_d)) begin
+            //  the same low word again: an older riscv-tests exit loop
+            end_of_test_d  = htif_low_d;
+            htif_pending_d = 1'b0;
+          end else begin
+            htif_pending_d = rvfi_i[i].mem_wdata[0];
+            htif_low_d     = rvfi_i[i].mem_wdata[31:0];
           end
+        end else if (rvfi_i[i].mem_paddr == TOHOST_ADDR + 4) begin
+          //  upper word: device and command in [31:16]
+          if (htif_pending_d && (rvfi_i[i].mem_wdata[31:16] == 0))
+            end_of_test_d = htif_low_d;
+          htif_pending_d = 1'b0;
         end
       end
     end
@@ -126,9 +154,13 @@ module rvfi_tracer #(
     if (~rst_ni) begin
       cycles <= 0;
       end_of_test_q <= 0;
+      htif_pending_q <= 1'b0;
+      htif_low_q <= '0;
     end else begin
       cycles <= cycles+1;
       end_of_test_q <= end_of_test_d;
+      htif_pending_q <= htif_pending_d;
+      htif_low_q <= htif_low_d;
 
       for (int i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
         automatic logic [63:0] pc64 = {{CVA6Cfg.XLEN-CVA6Cfg.VLEN{rvfi_i[i].pc_rdata[CVA6Cfg.VLEN-1]}}, rvfi_i[i].pc_rdata};
@@ -207,9 +239,7 @@ module rvfi_tracer #(
             // Handle memory writes (including for AMO instructions which have both rd and mem_wmask)
             if (rvfi_i[i].mem_wmask != 0) begin
               $fwrite(f, " mem 0x%h 0x%h", rvfi_i[i].mem_addr, rvfi_i[i].mem_wdata);
-              if (TOHOST_ADDR != '0 &&
-                  rvfi_i[i].mem_paddr == TOHOST_ADDR &&
-                  rvfi_i[i].mem_wdata[0] == 1'b1) begin
+              if (end_of_test_d != end_of_test_q) begin
                 $display("*** [rvfi_tracer] INFO: Simulation terminated after %d cycles!\n", cycles);
               end
             end
