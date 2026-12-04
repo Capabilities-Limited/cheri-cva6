@@ -208,6 +208,8 @@ module decoder
     instruction_o.bp                       = branch_predict_i;
     instruction_o.vfp                      = 1'b0;
     instruction_o.is_zcmt                  = is_zcmt_i;
+    instruction_o.is_overruled_cbo_inval   = 1'b0;
+    instruction_o.needs_asr                = 1'b0;
     if (CVA6Cfg.RVFI_DII) instruction_o.dii_id = dii_id_i;
     if (CVA6Cfg.CheriPresent) begin
       instruction_o.use_ddc  = 1'b0;
@@ -250,6 +252,7 @@ module decoder
                   if (CVA6Cfg.RVS) begin
                     ret = 1'b1;
                     instruction_o.op = ariane_pkg::SRET;
+                    if (CVA6Cfg.CheriPresent) instruction_o.needs_asr = 1'b1;
                     // check privilege level, SRET can only be executed in S and M mode
                     // we'll just decode an illegal instruction if we are in the wrong privilege level
                     if (CVA6Cfg.RVU && priv_lvl_i == riscv::PRIV_LVL_U) begin
@@ -280,6 +283,7 @@ module decoder
                 12'b11_0000_0010: begin
                   ret = 1'b1;
                   instruction_o.op = ariane_pkg::MRET;
+                  if (CVA6Cfg.CheriPresent) instruction_o.needs_asr = 1'b1;
                   // check privilege level, MRET can only be executed in M mode
                   // otherwise we decode an illegal instruction
                   if ((CVA6Cfg.RVS && priv_lvl_i == riscv::PRIV_LVL_S) || (CVA6Cfg.RVU && priv_lvl_i == riscv::PRIV_LVL_U))
@@ -514,8 +518,16 @@ module decoder
                   default: illegal_instr = 1'b1;
                 endcase
 
+                if (CVA6Cfg.CheriPresent) begin
+                  instruction_o.use_ddc = int_mode_i;
+                  if (!int_mode_i && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
+                end else begin
+                  instruction_o.use_ddc = 1'b0;
+                end
+
                 if (instruction_o.op == ariane_pkg::CBO_INVAL) begin
                   // CBO.INVAL permission checks
+                  if (CVA6Cfg.CheriPresent) instruction_o.needs_asr = 1'b1;
                   if ((priv_lvl_i != riscv::PRIV_LVL_M &&
                        mcbie_i == riscv::CBIE_ILLEGAL) ||
                       (!v_i && CVA6Cfg.RVU &&
@@ -531,6 +543,7 @@ module decoder
                          scbie_i == riscv::CBIE_ILLEGAL)))) begin
                     virtual_illegal_instr = 1'b1;
                   end else if (
+                      CVA6Cfg.CheriPresent ||
                       (priv_lvl_i != riscv::PRIV_LVL_M &&
                        mcbie_i == riscv::CBIE_FLUSH) ||
                       (!v_i && CVA6Cfg.RVU &&
@@ -544,6 +557,7 @@ module decoder
                           scbie_i == riscv::CBIE_FLUSH))))) begin
                     // Execute CBO.INVAL as a flush.
                     instruction_o.op = ariane_pkg::CBO_FLUSH;
+                    instruction_o.is_overruled_cbo_inval = 1'b1;
                   end
                 end
 
@@ -552,7 +566,7 @@ module decoder
                 // CBIE makes the operation perform a flush.
                 if ((instruction_o.op inside {
                       ariane_pkg::CBO_CLEAN, ariane_pkg::CBO_FLUSH
-                    }) && instr.itype.imm != 12'b000000000000) begin
+                    }) && !instruction_o.is_overruled_cbo_inval) begin
                   if ((priv_lvl_i != riscv::PRIV_LVL_M && !mcbcfe_i) ||
                       (!v_i && CVA6Cfg.RVU &&
                        priv_lvl_i == riscv::PRIV_LVL_U && !scbcfe_i)) begin
@@ -2109,7 +2123,6 @@ module decoder
   always_comb begin : exception_handling
     interrupt_cause = '0;
     instruction_o.ex = ex_i;
-    instruction_o.needs_asr = 1'b0;
     orig_instr_o = '0;
     // look if we didn't already get an exception in any previous
     // stage - we should not overwrite it as we retain order regarding the exception
@@ -2148,8 +2161,6 @@ module decoder
           instruction_o.ex.cause = riscv::ENV_CALL_MMODE;
         end
         if (CVA6Cfg.TvalEn) instruction_o.ex.tval = '0;
-      end else if (ret) begin
-        if (CVA6Cfg.CheriPresent) instruction_o.needs_asr = 1'b1;
       end else if (ebreak) begin
         // this exception is valid
         instruction_o.ex.valid = 1'b1;
