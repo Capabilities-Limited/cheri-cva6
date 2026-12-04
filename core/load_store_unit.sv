@@ -270,6 +270,7 @@ module load_store_unit
   cva6_cheri_pkg::addrw_t         check_cap_address;
   logic                           check_cap_is_sealed;
   logic                           check_cap_bounds_root;
+  logic                           check_cap_zero_length;
 
 
   logic [1:0] sum, mxr;
@@ -954,6 +955,7 @@ module load_store_unit
       check_cap_is_sealed = (check_cap.otype != cva6_cheri_pkg::UNSEALED_CAP);
       check_cap_bounds_root =
           cva6_cheri_pkg::are_cap_reg_bounds_root(check_cap, check_cap_meta_data);
+      check_cap_zero_length = cva6_cheri_pkg::are_cap_reg_bounds_zero_length(check_cap);
     end
     // ------------------------
     // CHERI Exception
@@ -964,6 +966,9 @@ module load_store_unit
       automatic logic [CVA6Cfg.XLEN-1:0] size = cva6_cheri_pkg::CLEN / 8;
       automatic logic does_load = 1'b1;
       automatic logic does_store = 1'b1;
+      automatic cva6_cheri_pkg::addrw_t access_low_addr = check_cap_address;
+      automatic cva6_cheri_pkg::addrwe_t access_high_addr;
+      automatic cva6_cheri_pkg::addrw_t check_base = check_cap_base;
 
       cheri_exception.cause = cva6_cheri_pkg::CAP_LOAD_ACCESS_FAULT;
       cheri_exception.valid = 1'b0;
@@ -974,7 +979,25 @@ module load_store_unit
 
       operand_b = lsu_ctrl.data;
 
-      unique case (lsu_ctrl.operation)
+      unique case (lsu_ctrl.is_overruled_cbo_inval ? CBO_INVAL : lsu_ctrl.operation)
+        CBO_INVAL: begin
+          // Check if the entire cacheline is in-bounds
+          // Align down the access address, and set size to the number of bytes in a cacheline
+          access_low_addr = access_low_addr &
+              ({$bits(cva6_cheri_pkg::addrw_t) {1'b1}} << $clog2(CVA6Cfg.DCACHE_LINE_WIDTH / 8));
+          size = CVA6Cfg.DCACHE_LINE_WIDTH / 8;
+        end
+        CBO_CLEAN, CBO_FLUSH: begin
+          // Check if any byte of the access is in-bounds
+          // Align down the address and base, and set size to 1 byte
+          // Note that this check could now erroneously succeed for zero-length caps, so we rely on the bounds check also
+          // explicitly checking for zero-length capabilities.
+          access_low_addr = access_low_addr &
+              ({$bits(cva6_cheri_pkg::addrw_t) {1'b1}} << $clog2(CVA6Cfg.DCACHE_LINE_WIDTH / 8));
+          check_base = check_base &
+              ({$bits(cva6_cheri_pkg::addrw_t) {1'b1}} << $clog2(CVA6Cfg.DCACHE_LINE_WIDTH / 8));
+          size = 1;
+        end
         LW, LWU, FLW, HLV_W, HLV_WU, HLVX_WU, AMO_LRW: begin
           size = 4;
           does_store = 1'b0;
@@ -1032,9 +1055,12 @@ module load_store_unit
         end
       endcase
 
+      access_high_addr = access_low_addr + size;
+
       if (lsu_ctrl.valid && !debug_mode_i) begin
-        if ((((check_cap_address < check_cap_base) ||
-              ((lsu_ctrl.vaddr + size) > check_cap_top)) &&
+        if ((((access_low_addr < check_base) ||
+              (access_high_addr > check_cap_top) ||
+              check_cap_zero_length) &&
              !check_cap_bounds_root) ||
             (!check_cap.hperms.permit_load && does_load) ||
             (!check_cap.hperms.permit_store && does_store) ||
@@ -1096,6 +1122,7 @@ module load_store_unit
     be_i,
     fu_data_i.fu,
     fu_data_i.operation,
+    fu_data_i.is_overruled_cbo_inval,
     fu_data_i.trans_id,
     speculative_load_i,
     1'b0,

@@ -18,6 +18,7 @@ The following extensions are enabled, with full capability support where applica
 - ZYhybrid (hybrid capability instructions; this is a new configuration option not present in upstream CVA6)
 - Zkn (scalar cryptography)
 - Sdext (debug support)
+- Zicbom (cache management operations)
 
 The following are enabled, but have not yet been modified with capability support:
 - B (bit manipulation)
@@ -25,7 +26,6 @@ The following are enabled, but have not yet been modified with capability suppor
 The following are disabled, and will not work on CVA6-CHERI currently:
 - H (hypervisor)
 - V (vector)
-- Zicbom (cache management operations)
 - Sdtrig (debug trigger support)
 
 The issue tracker lists plans to enable more extensions.
@@ -64,6 +64,7 @@ All memory accesses in an RVY core must be checked against the bounds of a capab
 Even in Zyhybrid mode, where standard RV64 programs execute unchanged, memory accesses are checked against the bounds of the Default Data Capability (DDC).
 In pure capability mode, memory accesses are checked against bounds in the address operand register.
 These checks can be found in the `core/load_store_unit.sv`
+As an aside, Zicbom integration forces invalidate to always execute as a flush when CHERI is enabled to avoid any possibility of invalidate resurrecting otherwise unreachable capabilities.
 
 ### Capability manipulation operations
 RVY specifies new ALU instructions that receive capability operands and produce capability results.

@@ -431,6 +431,12 @@ package cva6_cheri_pkg;
     return (are_cap_reg_bounds_valid(cap, cap_meta_data) && cap.bounds.exp == CAP_RESET_EXP);
   endfunction
 
+  function automatic bool_t are_cap_reg_bounds_zero_length(cap_reg_t cap);
+    // We don't need to check for the bounds being valid since this will only ever be used to
+    // disallow checks that should also be disallowed in malformed cases
+    return (cap.EF == IMPLIED_EXP && (cap.bounds.top_bits == cap.bounds.base_bits));
+  endfunction
+
   function automatic bool_t get_cap_reg_int_mode(cap_reg_t cap);
     cap_hperms_t perms = legalize_arch_perms(cap.hperms);
     return (perms == cap.hperms && perms.permit_execute) ? cap.hperms.int_mode : 1'b0;

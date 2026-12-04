@@ -130,6 +130,7 @@ module cva6
       logic is_double_rd_macro_instr;  // is double move decoded 32bit instruction of macro definition
       logic vfp;  // is this a vector floating-point instruction?
       logic is_zcmt;  //is a zcmt instruction
+      logic is_overruled_cbo_inval;  // is an inval decoded as a flush, but still needs inval CHERI checks
     },
     localparam type writeback_t = struct packed {
       logic valid;  // wb data is valid
@@ -177,6 +178,7 @@ module cva6
       logic [(CVA6Cfg.CLEN/8)-1:0]      be;
       fu_t                              fu;
       fu_op                             operation;
+      logic                             is_overruled_cbo_inval;
       logic [CVA6Cfg.TRANS_ID_BITS-1:0] trans_id;
       logic                             is_speculative_load;
       logic                             is_speculative_load_miss;
@@ -202,6 +204,7 @@ module cva6
       logic [CVA6Cfg.TRANS_ID_BITS-1:0] trans_id;
       logic                             use_ddc;
       logic [5:0]                       orig_instr_aes_bits;
+      logic                             is_overruled_cbo_inval;
     },
 
     localparam type icache_req_t = struct packed {
