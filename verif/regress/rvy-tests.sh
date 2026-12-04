@@ -16,19 +16,24 @@
 # takes a while), as the other regression scripts do. Older Verilators, such as the 5.020 packaged
 # by Ubuntu 24.04, cannot build the design.
 #
+# The model's fesvr headers and libraries then both come from tools/spike, whatever $RISCV holds
+# (a fesvr of another Spike version in $RISCV can corrupt the heap when the simulator exits).
+#
 # Usage (from anywhere in the repository):
-#   RISCV=<RISC-V toolchain install prefix> verif/regress/rvy-tests.sh [test-name ...]
+#   verif/regress/rvy-tests.sh [test-name ...]
 # With no test names, every applicable test is run.
 # Optional environment:
 #   TARGET        configuration (default cv64a6_imafdczcheri_sv39_hpdcache_wb)
 #   OUT           output directory (default build/rvy-tests)
 #   RVY_CLANG     bare-metal RISC-V clang (default: clang on PATH, then Homebrew's llvm)
 #   RVY_LD        linker for clang --ld-path (default: ld.lld if found, else riscv64-unknown-elf-ld)
-#   RVY_TIMEOUT   cycles before a test is considered hung (default 5000000)
+#   RVY_TIMEOUT   simulated cycles before a test is considered hung (default 5000000)
+#   RVY_WALL_TIMEOUT  seconds of wall-clock time before a simulator is killed (default 300), so
+#                 that one that breaks (e.g. hangs on exit) cannot run forever
 #   JOBS          tests run in parallel (default: number of CPUs)
 #   SKIP_BUILD=1  reuse the model already built in $OUT/sim
 #   RVY_SYSTEM_TOOLS=1  use the verilator on PATH and the fesvr in $RISCV (or MAKE_ARGS) instead
-#                 of the pinned versions in tools/
+#                 of the pinned versions in tools/; RISCV must then be set
 #   MAKE_ARGS     extra arguments for "make verilate", evaluated by the shell so that values
 #                 can be quoted (e.g. MAKE_ARGS='sim-c-files="a.cpp b.cc"' for a local fesvr)
 
@@ -37,10 +42,13 @@ set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 SUITE=$ROOT/verif/tests/basic-rvy-tests
 SRC=$SUITE/src
-: "${RISCV:?RISCV must point at the RISC-V toolchain install prefix}"
+if [ "${RVY_SYSTEM_TOOLS:-0}" = 1 ]; then
+  : "${RISCV:?RISCV must point at the install prefix of fesvr with RVY_SYSTEM_TOOLS=1}"
+fi
 TARGET=${TARGET:-cv64a6_imafdczcheri_sv39_hpdcache_wb}
 OUT=${OUT:-$ROOT/build/rvy-tests}
 TIMEOUT=${RVY_TIMEOUT:-5000000}
+WALL_TIMEOUT=${RVY_WALL_TIMEOUT:-300}
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 CHERI_VERSION=0.9.10
 XLEN=64
@@ -126,27 +134,51 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
       > "$OUT/install-tools.log" 2>&1 || { echo "[rvy-tests] tool setup FAILED"; tail -20 "$OUT/install-tools.log"; exit 1; }
     set -u
     cd "$ROOT"
+    # fesvr headers and libraries from the pinned Spike only: the Makefile searches $(RISCV) first
+    MAKE_RISCV=$SPIKE_INSTALL_DIR
+  else
+    MAKE_RISCV=$RISCV
   fi
   echo "[rvy-tests] using $(verilator --version 2>/dev/null | head -1)"
   echo "[rvy-tests] building $TARGET (log: $OUT/build.log)"
   rm -rf "$OUT/sim"
-  (cd "$ROOT" && eval make verilate RISCV='"$RISCV"' target='"$TARGET"' ver-library='"$OUT/sim"' \
+  (cd "$ROOT" && eval make verilate RISCV='"$MAKE_RISCV"' ${SPIKE_INSTALL_DIR:+SPIKE_INSTALL_DIR='"$SPIKE_INSTALL_DIR"'} \
+     target='"$TARGET"' ver-library='"$OUT/sim"' \
      "${MAKE_ARGS:-}") > "$OUT/build.log" 2>&1
   [ -x "$SIM" ] || { echo "[rvy-tests] build FAILED"; grep -E "%Error|error:" "$OUT/build.log" | head -20; exit 1; }
 fi
 [ -x "$SIM" ] || { echo "[rvy-tests] no model at $SIM (build it without SKIP_BUILD=1)"; exit 1; }
 
 # Run
+# Each simulator runs under a wall-clock watchdog (no `timeout` on macOS). How it ended goes in
+# <run dir>/status: its exit status, or "killed" / "killed-after-success" if the watchdog had to
+# stop it (before or after the test reported its result). The watchdog uses SIGKILL: on SIGTERM
+# the harness reports a misleading "*** SUCCESS ***" with no test result.
 run() {
-  local t=$1 d=$OUT/runs/$1 th
+  local t=$1 d=$OUT/runs/$1 th pid secs=0 st
   rm -rf "$d" && mkdir -p "$d"
   th=0x$("$READELF" -Ws "$OUT/elf/$t.elf" | awk '$8=="tohost" {print $2}')
-  (cd "$d" && "$SIM" +time_out="$TIMEOUT" -p "$OUT/elf/$t.elf" +tohost_addr="$th" > run.log 2>&1)
+  (cd "$d" && exec "$SIM" +time_out="$TIMEOUT" -p "$OUT/elf/$t.elf" +tohost_addr="$th") \
+    > "$d/run.log" 2>&1 &
+  pid=$!
+  while kill -0 $pid 2>/dev/null; do
+    if [ $secs -ge "$WALL_TIMEOUT" ]; then
+      if grep -aq "\*\*\* SUCCESS \*\*\*" "$d/run.log"; then st=killed-after-success; else st=killed; fi
+      kill -KILL $pid 2>/dev/null
+      wait $pid 2>/dev/null
+      echo "*** [rvy-tests] killed after ${WALL_TIMEOUT}s of wall-clock time" >> "$d/run.log"
+      echo $st > "$d/status"
+      return
+    fi
+    sleep 1; secs=$((secs + 1))
+  done
+  wait $pid; st=$?
+  echo $st > "$d/status"
 }
 echo "[rvy-tests] running on $JOBS job(s)"
 for t in $TESTS; do
   while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do sleep 0.2; done
-  run "$t" &
+  run "$t" 2>/dev/null &   # no job-termination messages from killed simulators
 done
 wait
 
@@ -154,17 +186,27 @@ wait
 PASS=0; FAIL=0
 for t in $TESTS; do
   L=$OUT/runs/$t/run.log
-  res=$(grep -o "\*\*\* [A-Z]* \*\*\* (tohost = [0-9]*)" "$L" | head -1)
+  res=$(grep -ao "\*\*\* [A-Z]* \*\*\* (tohost = [0-9]*)" "$L" | head -1)
   code=$(echo "$res" | sed -n 's/.*tohost = \([0-9]*\).*/\1/p')
-  if echo "$res" | grep -q SUCCESS; then
+  st=$(cat "$OUT/runs/$t/status" 2>/dev/null || echo "?")
+  if echo "$res" | grep -q SUCCESS && [ "$st" = 0 ]; then
     PASS=$((PASS + 1)); printf "%-34s PASS\n" "$t"
   else
     FAIL=$((FAIL + 1))
-    case $code in
-      "") why="no result" ;;
-      2147483647) why="timed out" ;;
-      *) why="failing case $code" ;;  # the harness prints tohost >> 1
-    esac
+    if echo "$res" | grep -q SUCCESS; then
+      # the test passed, but the simulator did not exit cleanly (e.g. crashed or hung on exit)
+      case $st in
+        killed-after-success) why="test passed, but the simulator hung afterwards (killed after ${WALL_TIMEOUT}s)" ;;
+        *) why="test passed, but the simulator exited with status $st" ;;
+      esac
+    else
+      case $code in
+        "") [ "$st" = killed ] && why="killed after ${WALL_TIMEOUT}s of wall-clock time" ||
+              why="no result (simulator exit status $st)" ;;
+        2147483647) why="timed out after $TIMEOUT cycles" ;;
+        *) why="failing case $code" ;;  # the harness prints tohost >> 1
+      esac
+    fi
     printf "%-34s FAIL  %s\n" "$t" "$why"
     grep -a "^not ok\|^# FAIL" "$L" | sed 's/^/                                     /' | head -5
   fi
