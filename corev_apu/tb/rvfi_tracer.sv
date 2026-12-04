@@ -111,22 +111,29 @@ module rvfi_tracer #(
   //  character: device 1, command 1) is not an exit.
   //  A 64-bit store is decided at once. A 32-bit store to the low word is held pending until the
   //  upper word is written: a zero upper word confirms the exit (riscv-tests, basic-rvy-tests),
-  //  a non-zero one cancels it (console output). Older riscv-tests never write the upper word, but
-  //  store the same low word in a loop: storing the pending low word again also confirms it.
+  //  a non-zero one cancels it (console output, which writes the upper word straight after the
+  //  low word). Some tests never write the upper word: older riscv-tests store the same low word
+  //  in a loop, and the riscv-arch-test halt stores it once and spins. The pending exit is also
+  //  confirmed by storing the same low word again, or by HtifConfirmInsns more instructions
+  //  without a store to the upper word.
+  localparam int unsigned HtifConfirmInsns = 8;
   logic        htif_pending_d, htif_pending_q;
   logic [31:0] htif_low_d, htif_low_q;
+  logic [3:0]  htif_count_d, htif_count_q;
 
   always_comb begin
     end_of_test_d  = end_of_test_q;
     htif_pending_d = htif_pending_q;
     htif_low_d     = htif_low_q;
+    htif_count_d   = htif_count_q;
 
     for (int i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
-      if (rvfi_i[i].valid && (rvfi_i[i].mem_wmask != 0) && (TOHOST_ADDR != '0)) begin
-        if (rvfi_i[i].mem_paddr == TOHOST_ADDR) begin
-          if (rvfi_i[i].mem_wmask[7:4] != 0) begin
-            //  64-bit store: an exit if device and command are 0
-            if (rvfi_i[i].mem_wdata[0] && (rvfi_i[i].mem_wdata[63:48] == 0))
+      if (rvfi_i[i].valid) begin
+        if ((rvfi_i[i].mem_wmask != 0) && (TOHOST_ADDR != '0) &&
+            (rvfi_i[i].mem_paddr == TOHOST_ADDR)) begin
+          if ((rvfi_i[i].mem_wmask >> 4) != 0) begin
+            //  64-bit store: an exit if device and command ([63:48]) are 0
+            if (rvfi_i[i].mem_wdata[0] && ((rvfi_i[i].mem_wdata >> 48) & 16'hffff) == 0)
               end_of_test_d = rvfi_i[i].mem_wdata[31:0];
             htif_pending_d = 1'b0;
           end else if (htif_pending_d && (rvfi_i[i].mem_wdata[31:0] == htif_low_d)) begin
@@ -136,12 +143,21 @@ module rvfi_tracer #(
           end else begin
             htif_pending_d = rvfi_i[i].mem_wdata[0];
             htif_low_d     = rvfi_i[i].mem_wdata[31:0];
+            htif_count_d   = '0;
           end
-        end else if (rvfi_i[i].mem_paddr == TOHOST_ADDR + 4) begin
+        end else if ((rvfi_i[i].mem_wmask != 0) && (TOHOST_ADDR != '0) &&
+                     (rvfi_i[i].mem_paddr == TOHOST_ADDR + 4)) begin
           //  upper word: device and command in [31:16]
           if (htif_pending_d && (rvfi_i[i].mem_wdata[31:16] == 0))
             end_of_test_d = htif_low_d;
           htif_pending_d = 1'b0;
+        end else if (htif_pending_d) begin
+          //  no upper word after the low word: the low word alone is the exit
+          htif_count_d = htif_count_d + 1;
+          if (htif_count_d >= HtifConfirmInsns) begin
+            end_of_test_d  = htif_low_d;
+            htif_pending_d = 1'b0;
+          end
         end
       end
     end
@@ -156,11 +172,13 @@ module rvfi_tracer #(
       end_of_test_q <= 0;
       htif_pending_q <= 1'b0;
       htif_low_q <= '0;
+      htif_count_q <= '0;
     end else begin
       cycles <= cycles+1;
       end_of_test_q <= end_of_test_d;
       htif_pending_q <= htif_pending_d;
       htif_low_q <= htif_low_d;
+      htif_count_q <= htif_count_d;
 
       for (int i = 0; i < CVA6Cfg.NrCommitPorts; i++) begin
         automatic logic [63:0] pc64 = {{CVA6Cfg.XLEN-CVA6Cfg.VLEN{rvfi_i[i].pc_rdata[CVA6Cfg.VLEN-1]}}, rvfi_i[i].pc_rdata};
