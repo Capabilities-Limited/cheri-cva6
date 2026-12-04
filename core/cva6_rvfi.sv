@@ -517,6 +517,7 @@ module cva6_rvfi
       automatic logic [4:0] rs2_addr;
       automatic logic valid;
       automatic logic rd_is_fpr;
+      automatic logic nop_write;
 
       commit_instr = mem_q[commit_pointer[i]].instr;
       exception = (i == 0) && commit_instr_valid[i] && ex_commit_valid && !commit_drop[i];
@@ -524,6 +525,8 @@ module cva6_rvfi
       rs2_addr = (is_amo_sc(commit_instr_op[i]) && wdata[i] == 1) ? '0 : commit_instr_rs2[i][4:0];
       valid = (commit_ack[i] && !ex_commit_valid && !commit_drop[i]) || (exception && !ex_commit_cause[CVA6Cfg.XLEN-1]);
       rd_is_fpr = CVA6Cfg.FpPresent && is_rd_fpr(commit_instr_op[i]);
+      nop_write = is_amo_sc(commit_instr_op[i]) && wdata[i] == 1 ||
+          commit_instr_op[i] inside {CBO_CLEAN, CBO_FLUSH, CBO_INVAL};
 
       rvfi_instr_d[i] = rvfi_instr_q[i];
 
@@ -567,7 +570,7 @@ module cva6_rvfi
       rvfi_instr_d[i].mem_addr = mem_q[commit_pointer[i]].lsu_addr;
       // So far, only write paddr is reported. TODO: read paddr
       rvfi_instr_d[i].mem_paddr = mem_paddr;
-      rvfi_instr_d[i].mem_wmask = (is_amo_sc(commit_instr_op[i]) && wdata[i] == 1) ? '0 :
+      rvfi_instr_d[i].mem_wmask = nop_write ? '0 :
           mem_q[commit_pointer[i]].lsu_wmask >>
           mem_q[commit_pointer[i]].lsu_addr[$clog2(CVA6Cfg.CLEN/8)-1:0];
 
