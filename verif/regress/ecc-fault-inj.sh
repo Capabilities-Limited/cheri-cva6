@@ -7,7 +7,7 @@
 #
 # Builds the Verilator test harness for the CHERI ECC configuration with the HPDcache SRAM fault
 # injector (HPDCACHE_FAULT_INJ) and the ECC pulse monitor (corev_apu/tb/ecc_pulse_mon.sv), then
-# runs dhrystone:
+# runs a benchmark from riscv-tests (qsort by default):
 #   none       no faults                      passes, no error pulses
 #   single     single-bit faults, all caches  passes, correctable pulses from the I$, the D$ and
 #                                             the tag controller, no uncorrectable pulses
@@ -27,6 +27,7 @@
 #   RISCV_GCC       RISC-V compiler (default riscv64-unknown-elf-gcc)
 #   ECC_FI_RATE     one fault per N idle cycles per ECC SRAM (default 20000)
 #   ECC_FI_SEED     Verilator random seed (default 1)
+#   ECC_BENCH       riscv-tests benchmark to run (default qsort)
 #   SKIP_BUILD=1    reuse the model already built in $OUT/sim
 #   MAKE_ARGS       extra arguments for "make verilate", evaluated by the shell so that values
 #                   can be quoted (e.g. MAKE_ARGS='sim-c-files="a.cpp b.cc"' for a local fesvr)
@@ -43,24 +44,29 @@ SEED=${ECC_FI_SEED:-1}
 SIM=$OUT/sim/Variane_testharness
 mkdir -p "$OUT"
 
-# Program: dhrystone from the riscv-tests benchmarks.
+# Program: a benchmark from riscv-tests (installed by verif/regress/install-riscv-tests.sh if missing).
 # - The test harness only watches tohost for the exit code and never answers HTIF syscalls, so
 #   the runtime is copied with its write syscalls removed (printing is discarded).
 # - -fno-tree-loop-distribute-patterns stops GCC from turning the loop in the runtime's own memset
 #   into a call to memset (infinite recursion).
 B=$ROOT/verif/tests/riscv-tests/benchmarks
 C=$OUT/common
-ELF=$OUT/dhrystone.elf
-echo "[ecc-fault-inj] compiling dhrystone"
+BENCH=${ECC_BENCH:-qsort}
+ELF=$OUT/$BENCH.elf
+if [ ! -d "$B/$BENCH" ]; then
+  (cd "$ROOT" && source verif/regress/install-riscv-tests.sh) > "$OUT/install-riscv-tests.log" 2>&1
+  [ -d "$B/$BENCH" ] || { echo "[ecc-fault-inj] no benchmark $BENCH (see $OUT/install-riscv-tests.log)"; exit 1; }
+fi
+echo "[ecc-fault-inj] compiling $BENCH"
 rm -rf "$C" && cp -R "$B/common" "$C" || exit 1
 sed -i.orig 's/syscall(SYS_write,[^;]*)/0/' "$C/syscalls.c" || exit 1
 if grep -q "syscall(SYS_write" "$C/syscalls.c" || cmp -s "$C/syscalls.c" "$C/syscalls.c.orig"; then
   echo "[ecc-fault-inj] could not remove the write syscalls from $B/common/syscalls.c"; exit 1
 fi
-"$RISCV_GCC" -I"$B/../env" -I"$C" -I"$B/dhrystone" -DPREALLOCATE=1 -mcmodel=medany \
+"$RISCV_GCC" -I"$B/../env" -I"$C" -I"$B/$BENCH" -DPREALLOCATE=1 -mcmodel=medany \
   -static -std=gnu99 -O2 -ffast-math -fno-common -fno-builtin-printf \
   -fno-tree-loop-distribute-patterns -w \
-  -march=rv64gc_zicsr_zifencei -mabi=lp64d -o "$ELF" "$B"/dhrystone/*.c "$C"/*.c "$C"/*.S \
+  -march=rv64gc_zicsr_zifencei -mabi=lp64d -o "$ELF" "$B"/$BENCH/*.c "$C"/*.c "$C"/*.S \
   -static -nostdlib -nostartfiles -lm -lgcc -T "$C/test.ld" || exit 1
 TOHOST=0x$("${RISCV_GCC%gcc}readelf" -Ws "$ELF" | awk '$8=="tohost" {print $2}')
 

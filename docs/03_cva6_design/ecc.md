@@ -112,6 +112,6 @@ Its configuration error output is not connected at the top level.
 - A permanent correctable fault livelocks the request.
 
 ## Testing
-- `verif/regress/ecc-fault-inj.sh` runs dhrystone on the Verilator test harness with random single- and double-bit faults injected into the cache SRAMs (`HPDCACHE_FAULT_INJ`).
+- `verif/regress/ecc-fault-inj.sh` runs a riscv-tests benchmark (qsort by default) on the Verilator test harness with random single- and double-bit faults injected into the cache SRAMs (`HPDCACHE_FAULT_INJ`).
   It checks the error signals and the `CSR_DCACHE` counters against each other, that single faults and I$ faults are recovered, and that uncorrectable D$ and tag-cache faults end in `HARDWARE_ERROR`.
 - The HPDcache testbench (`core/cache_subsystem/hpdcache/rtl/tb`) tests the caches on their own, with fault injection (`CONF_HPDCACHE_TEST_FAULT_INJ`).
