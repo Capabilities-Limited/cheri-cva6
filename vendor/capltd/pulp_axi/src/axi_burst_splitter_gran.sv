@@ -28,6 +28,8 @@ module axi_burst_splitter_gran #(
   parameter bit          FullBW        = 1'b0,
   /// Cut paths through the IP
   parameter bit          CutPath       = 1'b0,
+  /// Register read counter allocations without cutting the AXI channels
+  parameter bit          CutReadAlloc  = 1'b0,
   /// Disable checks, handle unsupported transfers as bypass instead of reporting an error
   parameter bit          DisableChecks = 1'b0,
   // AXI Bus Types
@@ -310,7 +312,7 @@ module axi_burst_splitter_gran #(
     .chan_t   ( axi_ar_chan_t ),
     .IdWidth  ( IdWidth       ),
     .MaxTxns  ( MaxReadTxns   ),
-    .CutPath  ( CutPath       ),
+    .CutPath  ( CutPath || CutReadAlloc ),
     .FullBW   ( FullBW        )
   ) i_axi_burst_splitter_gran_ar_chan (
     .clk_i,
