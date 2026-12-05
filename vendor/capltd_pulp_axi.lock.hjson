@@ -9,6 +9,6 @@
   upstream:
   {
     url: https://github.com/Capabilities-Limited/pulp_axi.git
-    rev: d66558e255e4f7351877a520c7cd0062a221c31e
+    rev: 5a8d7c2df62a34af33625ed69730663e756bfa17
   }
 }
