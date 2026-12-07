@@ -24,6 +24,10 @@ module axi_burst_splitter_gran #(
   parameter int unsigned MaxReadTxns   = 32'd0,
   /// Maximum number of AXI write bursts outstanding at the same time
   parameter int unsigned MaxWriteTxns  = 32'd0,
+  /// Maximum number of bursts that can require splitting, independently in each direction.
+  /// Unsplit bursts use the same ordering queue without occupying a split slot.
+  parameter int unsigned MaxSplitReadTxns  = MaxReadTxns,
+  parameter int unsigned MaxSplitWriteTxns = MaxWriteTxns,
   /// Internal ID queue can work in two bandwidth modes: see id_queue.sv for details
   parameter bit          FullBW        = 1'b0,
   /// Cut paths through the IP
@@ -179,6 +183,7 @@ module axi_burst_splitter_gran #(
     .chan_t   ( axi_aw_chan_t ),
     .IdWidth  ( IdWidth       ),
     .MaxTxns  ( MaxWriteTxns  ),
+    .MaxSplitTxns ( MaxSplitWriteTxns ),
     .CutPath  ( CutPath       ),
     .FullBW   ( FullBW        )
   ) i_axi_burst_splitter_gran_aw_chan (
@@ -312,6 +317,7 @@ module axi_burst_splitter_gran #(
     .chan_t   ( axi_ar_chan_t ),
     .IdWidth  ( IdWidth       ),
     .MaxTxns  ( MaxReadTxns   ),
+    .MaxSplitTxns ( MaxSplitReadTxns ),
     .CutPath  ( CutPath || CutReadAlloc ),
     .FullBW   ( FullBW        )
   ) i_axi_burst_splitter_gran_ar_chan (
@@ -451,6 +457,7 @@ module axi_burst_splitter_gran_ax_chan #(
   parameter type         chan_t  = logic,
   parameter int unsigned IdWidth = 32'd0,
   parameter int unsigned MaxTxns = 32'd0,
+  parameter int unsigned MaxSplitTxns = MaxTxns,
   parameter bit          CutPath =  1'b0,
   parameter bit          FullBW  =  1'b0,
   parameter type         id_t    = logic[IdWidth-1:0]
@@ -490,6 +497,7 @@ module axi_burst_splitter_gran_ax_chan #(
   logic cnt_alloc_req, cnt_alloc_gnt;
   axi_burst_splitter_gran_counters #(
     .MaxTxns ( MaxTxns  ),
+    .MaxSplitTxns ( MaxSplitTxns ),
     .IdWidth ( IdWidth  ),
     .CutPath ( CutPath  ),
     .FullBW  ( FullBW   )
@@ -498,6 +506,7 @@ module axi_burst_splitter_gran_ax_chan #(
     .rst_ni,
     .alloc_id_i     ( ax_i.id       ),
     .alloc_len_i    ( ax_i.len      ),
+    .alloc_split_i  ( ax_i.len > len_limit_i ),
     .alloc_req_i    ( cnt_alloc_req ),
     .alloc_gnt_o    ( cnt_alloc_gnt ),
     .cnt_id_i       ( cnt_id_i      ),
@@ -606,6 +615,7 @@ endmodule
 /// transactions.
 module axi_burst_splitter_gran_counters #(
   parameter int unsigned MaxTxns = 32'd0,
+  parameter int unsigned MaxSplitTxns = MaxTxns,
   parameter int unsigned IdWidth = 32'd0,
   parameter bit          CutPath =  1'b0,
   parameter bit          FullBW  =  1'b0,
@@ -617,6 +627,7 @@ module axi_burst_splitter_gran_counters #(
 
   input  id_t           alloc_id_i,
   input  axi_pkg::len_t alloc_len_i,
+  input  logic          alloc_split_i,
   input  logic          alloc_req_i,
   output logic          alloc_gnt_o,
 
@@ -630,72 +641,93 @@ module axi_burst_splitter_gran_counters #(
   output logic          cnt_gnt_o
 );
 
-  // the allocation interface can be cut
+  localparam int unsigned SlotWidth = MaxSplitTxns > 1 ? $clog2(MaxSplitTxns) : 1;
+  typedef logic [SlotWidth-1:0] slot_t;
   typedef struct packed {
-    id_t           id;
+    logic split;
+    slot_t slot;
+  } order_t;
+  typedef struct packed {
+    id_t id;
     axi_pkg::len_t len;
+    order_t order;
   } alloc_pld_t;
 
   alloc_pld_t alloc_pld_in, alloc_pld_out;
-  logic       alloc_req;
-  logic       alloc_gnt;
+  order_t response_order;
+  slot_t free_slot;
+  logic [MaxSplitTxns-1:0] split_valid_d, split_valid_q;
+  logic [MaxSplitTxns-1:0] cnt_dec, cnt_set, err_d, err_q;
+  cnt_t [MaxSplitTxns-1:0] cnt_oup;
+  logic alloc_req, alloc_gnt, ingress_ready, can_admit, retire;
 
-  assign alloc_pld_in.id  = alloc_id_i;
-  assign alloc_pld_in.len = alloc_len_i;
+  if (MaxSplitTxns == 1) begin : gen_single_slot
+    assign free_slot = '0;
+  end else begin : gen_find_free_slot
+    lzc #(
+      .WIDTH ( MaxSplitTxns ),
+      .MODE  ( 1'b0         )
+    ) i_lzc (
+      .in_i    ( ~split_valid_q ),
+      .cnt_o   ( free_slot      ),
+      .empty_o (                )
+    );
+  end
 
+  assign alloc_pld_in = '{
+    id: alloc_id_i, len: alloc_len_i,
+    order: '{split: alloc_split_i, slot: alloc_split_i ? free_slot : '0}
+  };
+
+  // Reserve a slot at the upstream Ax handshake, before any fragment can reach
+  // the downstream bus. The optional allocation cut carries the reserved index.
   if (CutPath) begin : gen_spill
+    localparam int unsigned CountWidth = $clog2(MaxTxns + 1);
+    logic [CountWidth-1:0] order_count_q;
+    assign can_admit = (!alloc_split_i || !(&split_valid_q)) &&
+                       (order_count_q < CountWidth'(MaxTxns));
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+      if (!rst_ni) order_count_q <= '0;
+      else if ((alloc_req_i && alloc_gnt_o) != retire)
+        order_count_q <= retire ? order_count_q - 1'b1 : order_count_q + 1'b1;
+    end
     spill_register #(
       .T      ( alloc_pld_t ),
       .Bypass ( 1'b0        )
     ) i_spill_register_alloc (
       .clk_i,
       .rst_ni,
-      .valid_i ( alloc_req_i   ),
-      .ready_o ( alloc_gnt_o   ),
-      .data_i  ( alloc_pld_in  ),
-      .valid_o ( alloc_req     ),
-      .ready_i ( alloc_gnt     ),
-      .data_o  ( alloc_pld_out )
+      .valid_i ( alloc_req_i && can_admit ),
+      .ready_o ( ingress_ready           ),
+      .data_i  ( alloc_pld_in             ),
+      .valid_o ( alloc_req                ),
+      .ready_i ( alloc_gnt                ),
+      .data_o  ( alloc_pld_out            )
     );
   end else begin : gen_no_spill
-    assign alloc_req = alloc_req_i;
-    assign alloc_gnt_o = alloc_gnt;
+    assign can_admit = !alloc_split_i || !(&split_valid_q);
+    assign alloc_req = alloc_req_i && can_admit;
+    assign ingress_ready = alloc_gnt;
     assign alloc_pld_out = alloc_pld_in;
   end
+  assign alloc_gnt_o = ingress_ready && can_admit;
 
-  localparam int unsigned CntIdxWidth = (MaxTxns > 1) ? $clog2(MaxTxns) : 32'd1;
-  typedef logic [CntIdxWidth-1:0]         cnt_idx_t;
-  logic [MaxTxns-1:0]  cnt_dec, cnt_free, cnt_set, err_d, err_q, cnt_clr;
-  cnt_t                cnt_inp;
-  cnt_t [MaxTxns-1:0]  cnt_oup;
-  cnt_idx_t            cnt_free_idx, cnt_r_idx;
-  for (genvar i = 0; i < MaxTxns; i++) begin : gen_cnt
+  for (genvar i = 0; i < MaxSplitTxns; i++) begin : gen_cnt
     delta_counter #(
       .WIDTH ( $bits(cnt_t) )
     ) i_cnt (
       .clk_i,
       .rst_ni,
-      .clear_i    ( cnt_clr[i]   ),
-      .en_i       ( cnt_dec[i]   ),
-      .load_i     ( cnt_set[i]   ),
-      .down_i     ( 1'b1         ),
-      .delta_i    ( cnt_delta_i  ),
-      .d_i        ( cnt_inp      ),
-      .q_o        ( cnt_oup[i]   ),
-      .overflow_o ( cnt_clr[i]   )
+      .clear_i    ( 1'b0                               ),
+      .en_i       ( cnt_dec[i]                         ),
+      .load_i     ( cnt_set[i]                         ),
+      .down_i     ( 1'b1                               ),
+      .delta_i    ( cnt_delta_i                        ),
+      .d_i        ( cnt_t'(alloc_pld_out.len) + 1'b1   ),
+      .q_o        ( cnt_oup[i]                         ),
+      .overflow_o (                                    )
     );
-    assign cnt_free[i] = (cnt_oup[i] == '0);
   end
-  assign cnt_inp = {1'b0, alloc_pld_out.len} + 1;
-
-  lzc #(
-    .WIDTH ( MaxTxns ),
-    .MODE  ( 1'b0    )  // count trailing zeros
-  ) i_lzc (
-    .in_i    ( cnt_free     ),
-    .cnt_o   ( cnt_free_idx ),
-    .empty_o (              )
-  );
 
   logic idq_inp_req, idq_inp_gnt,
         idq_oup_gnt, idq_oup_valid, idq_oup_pop;
@@ -703,12 +735,12 @@ module axi_burst_splitter_gran_counters #(
     .ID_WIDTH ( $bits(id_t) ),
     .CAPACITY ( MaxTxns     ),
     .FULL_BW  ( FullBW      ),
-    .data_t   ( cnt_idx_t   )
+    .data_t   ( order_t     )
   ) i_idq (
     .clk_i,
     .rst_ni,
     .inp_id_i         ( alloc_pld_out.id ),
-    .inp_data_i       ( cnt_free_idx  ),
+    .inp_data_i       ( alloc_pld_out.order ),
     .inp_req_i        ( idq_inp_req   ),
     .inp_gnt_o        ( idq_inp_gnt   ),
     .exists_data_i    ( '0            ),
@@ -719,41 +751,43 @@ module axi_burst_splitter_gran_counters #(
     .oup_id_i         ( cnt_id_i      ),
     .oup_pop_i        ( idq_oup_pop   ),
     .oup_req_i        ( cnt_req_i     ),
-    .oup_data_o       ( cnt_r_idx     ),
+    .oup_data_o       ( response_order ),
     .oup_data_valid_o ( idq_oup_valid ),
     .oup_gnt_o        ( idq_oup_gnt   ),
     .full_o           (/* keep open */),
     .empty_o          (/* keep open */)
   );
-  assign idq_inp_req = alloc_req   & alloc_gnt;
-  assign alloc_gnt   = idq_inp_gnt & |(cnt_free);
-  assign cnt_gnt_o   = idq_oup_gnt & idq_oup_valid;
-  logic [8:0] read_len;
-  assign read_len    = cnt_oup[cnt_r_idx] - 1;
-  assign cnt_len_o   = read_len[7:0];
+  assign idq_inp_req = alloc_req & alloc_gnt;
+  assign alloc_gnt = idq_inp_gnt;
+  assign cnt_gnt_o = idq_oup_gnt & idq_oup_valid;
+  // An unsplit record has exactly one completion and no saved fragment error.
+  assign cnt_len_o = response_order.split ?
+                     axi_pkg::len_t'(cnt_oup[response_order.slot] - 1'b1) : '0;
+  assign retire = cnt_req_i && cnt_gnt_o && cnt_dec_i &&
+                  (!response_order.split || cnt_len_o < cnt_delta_i);
+  assign idq_oup_pop = retire;
 
-  assign idq_oup_pop = cnt_req_i & cnt_gnt_o & cnt_dec_i & (cnt_len_o < cnt_delta_i);
   always_comb begin
-    cnt_dec            = '0;
-    cnt_dec[cnt_r_idx] = cnt_req_i & cnt_gnt_o & cnt_dec_i;
-  end
-  always_comb begin
-    cnt_set               = '0;
-    cnt_set[cnt_free_idx] = alloc_req & alloc_gnt;
-  end
-  always_comb begin
-    err_d     = err_q;
-    cnt_err_o = err_q[cnt_r_idx];
-    if (cnt_req_i && cnt_gnt_o && cnt_set_err_i) begin
-      err_d[cnt_r_idx] = 1'b1;
-      cnt_err_o        = 1'b1;
+    split_valid_d = split_valid_q;
+    cnt_set = '0;
+    cnt_dec = '0;
+    err_d = err_q;
+    cnt_err_o = 1'b0;
+    if (alloc_req_i && alloc_gnt_o && alloc_split_i)
+      split_valid_d[free_slot] = 1'b1;
+    if (idq_inp_req && alloc_pld_out.order.split) begin
+      cnt_set[alloc_pld_out.order.slot] = 1'b1;
+      err_d[alloc_pld_out.order.slot] = 1'b0;
     end
-    if (alloc_req && alloc_gnt) begin
-      err_d[cnt_free_idx] = 1'b0;
+    if (cnt_req_i && cnt_gnt_o && response_order.split) begin
+      cnt_err_o = err_q[response_order.slot] || cnt_set_err_i;
+      if (cnt_set_err_i) err_d[response_order.slot] = 1'b1;
+      if (retire) split_valid_d[response_order.slot] = 1'b0;
+      else if (cnt_dec_i) cnt_dec[response_order.slot] = 1'b1;
     end
   end
 
-  // registers
+  `FF(split_valid_q, split_valid_d, '0, clk_i, rst_ni)
   `FF(err_q, err_d, '0, clk_i, rst_ni)
 
   `ifndef VERILATOR
