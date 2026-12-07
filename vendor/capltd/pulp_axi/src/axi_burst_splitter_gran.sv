@@ -40,8 +40,7 @@ module axi_burst_splitter_gran #(
   parameter int unsigned AddrWidth     = 32'd0,
   parameter int unsigned DataWidth     = 32'd0,
   parameter int unsigned IdWidth       = 32'd0,
-  /// Number of least-significant ID bits used by the internal demux to track in-flight
-  /// transactions (0 < AxiLookBits <= IdWidth), see doc/axi_demux.md for the trade-off.
+  /// Retained for compatibility with existing instantiations.
   parameter int unsigned AxiLookBits   = IdWidth,
   parameter int unsigned UserWidth     = 32'd0,
   parameter type         axi_req_t     = logic,
@@ -67,7 +66,7 @@ module axi_burst_splitter_gran #(
   input  axi_resp_t mst_resp_i
 );
 
-  // Demultiplex between supported and unsupported transactions.
+  // Route supported bursts to the fragmenter and rejected bursts to the local responder.
   axi_req_t   slv_req,  act_req,  unsupported_req;
   axi_resp_t  slv_resp, act_resp, unsupported_resp;
 
@@ -90,36 +89,98 @@ module axi_burst_splitter_gran #(
   );
 
   logic sel_aw_unsupported, sel_ar_unsupported;
-  localparam int unsigned MaxTxns = (MaxReadTxns > MaxWriteTxns) ? MaxReadTxns : MaxWriteTxns;
-  // axi v0.31 has no `axi_demux_simple`: use `axi_demux` without spill registers instead.
-  axi_demux #(
-    .AxiIdWidth   ( IdWidth       ),
-    .aw_chan_t    ( axi_aw_chan_t ),
-    .w_chan_t     ( axi_w_chan_t  ),
-    .b_chan_t     ( axi_b_chan_t  ),
-    .ar_chan_t    ( axi_ar_chan_t ),
-    .r_chan_t     ( axi_r_chan_t  ),
-    .req_t        ( axi_req_t     ),
-    .resp_t       ( axi_resp_t    ),
-    .NoMstPorts   ( 2             ),
-    .MaxTrans     ( MaxTxns       ),
-    .AxiLookBits  ( AxiLookBits   ),
-    .SpillAw      ( 1'b0          ),
-    .SpillW       ( 1'b0          ),
-    .SpillB       ( 1'b0          ),
-    .SpillAr      ( 1'b0          ),
-    .SpillR       ( 1'b0          )
-  ) i_demux_supported_vs_unsupported (
-    .clk_i,
-    .rst_ni,
-    .test_i           ( 1'b0                          ),
-    .slv_req_i        ( slv_req ),
-    .slv_aw_select_i  ( sel_aw_unsupported            ),
-    .slv_ar_select_i  ( sel_ar_unsupported            ),
-    .slv_resp_o       ( slv_resp ),
-    .mst_reqs_o       ( {unsupported_req,  act_req}   ),
-    .mst_resps_i      ( {unsupported_resp, act_resp}  )
-  );
+  // Ordinary traffic has a single destination. Drain its direction before
+  // accepting a rejected Ax, then give the local responder exclusive use of
+  // that direction until its final response is accepted.
+  typedef logic [$clog2(MaxReadTxns + 1)-1:0] read_count_t;
+  typedef logic [$clog2(MaxWriteTxns + 1)-1:0] write_count_t;
+  read_count_t reads_q;
+  write_count_t writes_q, write_data_q;
+  logic error_read_q, error_write_q;
+  logic normal_ar, normal_aw, normal_rlast, normal_b, normal_wlast;
+  logic reserve_write_data, aw_offered_q;
+  logic accept_error_read, accept_error_write;
+
+  assign normal_ar = act_req.ar_valid && act_resp.ar_ready;
+  assign normal_aw = act_req.aw_valid && act_resp.aw_ready;
+  assign normal_rlast = act_resp.r_valid && act_resp.r.last && act_req.r_ready;
+  assign normal_b = act_resp.b_valid && act_req.b_ready;
+  assign normal_wlast = act_req.w_valid && act_req.w.last && act_resp.w_ready;
+  assign accept_error_read = unsupported_req.ar_valid && unsupported_resp.ar_ready;
+  assign accept_error_write = unsupported_req.aw_valid && unsupported_resp.aw_ready;
+
+  // Reserve the W route when AW is first offered. A destination may wait
+  // for W before accepting AW, and W may reach us before any AW is offered.
+  assign reserve_write_data = act_req.aw_valid && !aw_offered_q;
+  `FF(aw_offered_q, act_req.aw_valid && !normal_aw, 1'b0, clk_i, rst_ni)
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      reads_q <= '0;
+      writes_q <= '0;
+      write_data_q <= '0;
+      error_read_q <= 1'b0;
+      error_write_q <= 1'b0;
+    end else begin
+      if (normal_ar != normal_rlast)
+        reads_q <= normal_ar ? reads_q + 1'b1 : reads_q - 1'b1;
+      if (normal_aw != normal_b)
+        writes_q <= normal_aw ? writes_q + 1'b1 : writes_q - 1'b1;
+      if (reserve_write_data != normal_wlast)
+        write_data_q <= reserve_write_data ? write_data_q + 1'b1 : write_data_q - 1'b1;
+      if (accept_error_read)
+        error_read_q <= 1'b1;
+      else if (unsupported_resp.r_valid && unsupported_resp.r.last && unsupported_req.r_ready)
+        error_read_q <= 1'b0;
+      if (accept_error_write)
+        error_write_q <= 1'b1;
+      else if (unsupported_resp.b_valid && unsupported_req.b_ready)
+        error_write_q <= 1'b0;
+    end
+  end
+
+  always_comb begin
+    act_req = slv_req;
+    unsupported_req = '0;
+    slv_resp = act_resp;
+
+    act_req.ar_valid = slv_req.ar_valid && !sel_ar_unsupported && !error_read_q &&
+                       (reads_q < read_count_t'(MaxReadTxns));
+    slv_resp.ar_ready = act_resp.ar_ready && !sel_ar_unsupported && !error_read_q &&
+                       (reads_q < read_count_t'(MaxReadTxns));
+    if (sel_ar_unsupported && !error_read_q && reads_q == '0) begin
+      unsupported_req.ar = slv_req.ar;
+      unsupported_req.ar_valid = slv_req.ar_valid;
+      slv_resp.ar_ready = unsupported_resp.ar_ready;
+    end
+    if (error_read_q) begin
+      act_req.r_ready = 1'b0;
+      unsupported_req.r_ready = slv_req.r_ready;
+      slv_resp.r = unsupported_resp.r;
+      slv_resp.r_valid = unsupported_resp.r_valid;
+    end
+
+    act_req.aw_valid = slv_req.aw_valid && !sel_aw_unsupported && !error_write_q &&
+                       (writes_q < write_count_t'(MaxWriteTxns));
+    slv_resp.aw_ready = act_resp.aw_ready && !sel_aw_unsupported && !error_write_q &&
+                       (writes_q < write_count_t'(MaxWriteTxns));
+    if (sel_aw_unsupported && !error_write_q && writes_q == '0) begin
+      unsupported_req.aw = slv_req.aw;
+      unsupported_req.aw_valid = slv_req.aw_valid;
+      slv_resp.aw_ready = unsupported_resp.aw_ready;
+    end
+    act_req.w_valid = slv_req.w_valid && write_data_q != '0 && !error_write_q;
+    slv_resp.w_ready = act_resp.w_ready && write_data_q != '0 && !error_write_q;
+    if (error_write_q) begin
+      act_req.b_ready = 1'b0;
+      unsupported_req.w = slv_req.w;
+      unsupported_req.w_valid = slv_req.w_valid;
+      unsupported_req.b_ready = slv_req.b_ready;
+      slv_resp.w_ready = unsupported_resp.w_ready;
+      slv_resp.b = unsupported_resp.b;
+      slv_resp.b_valid = unsupported_resp.b_valid;
+    end
+  end
 
   // Define supported transactions.
   function bit txn_supported(axi_pkg::atop_t atop, axi_pkg::burst_t burst, axi_pkg::cache_t cache,
@@ -436,10 +497,6 @@ module axi_burst_splitter_gran #(
     else $fatal(1, "AW burst longer than a single beat emitted!");
   assert property (@(posedge clk_i) mst_req_o.ar_valid |-> mst_req_o.ar.len <= len_limit_i)
     else $fatal(1, "AR burst longer than a single beat emitted!");
-  initial begin
-    assume (AxiLookBits > 0 && AxiLookBits <= IdWidth) else
-      $fatal(1, "AxiLookBits (%0d) must be in ]0, IdWidth (%0d)]!", AxiLookBits, IdWidth);
-  end
   // pragma translate_on
   `endif
   `endif
