@@ -93,9 +93,9 @@ module cva6_tb_wrapper import uvmt_cva6_pkg::*; #(
   rvfi_instr_t [CVA6Cfg.NrCommitPorts-1:0]  rvfi_instr;
   rvfi_probes_t rvfi_probes;
   rvfi_to_iti_t rvfi_to_iti;
-  rvfi_csr_t rvfi_csr;
+  rvfi_csr_t [CVA6Cfg.NrCommitPorts-1:0] rvfi_csr;
   assign rvfi_o = rvfi_instr;
-  assign rvfi_csr_o = rvfi_csr;
+  assign rvfi_csr_o = rvfi_csr[0];
 
   cvxif_req_t  cvxif_req;
   cvxif_resp_t cvxif_resp;
@@ -154,7 +154,7 @@ module cva6_tb_wrapper import uvmt_cva6_pkg::*; #(
     .clk_i(clk_i),
     .rst_ni(rst_ni),
     .rvfi_i(rvfi_instr),
-    .rvfi_csr_i(rvfi_csr),
+    .rvfi_csr_i(rvfi_csr[0]),
     .end_of_test_o(tb_exit_o)
   ) ;
 

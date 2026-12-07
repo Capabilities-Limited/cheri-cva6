@@ -115,6 +115,7 @@ module cva6_rvfi_probes
       instr.commit_instr_valid[i] = commit_instr_i[i].valid;
       instr.commit_ack[i] = commit_ack_i[i];
       instr.commit_drop[i] = commit_drop_i[i];
+      instr.commit_instr_ex_cause[i] = commit_instr_i[i].ex.cause[4:0];
       instr.wdata[i] = wdata_i[i];
     end
 

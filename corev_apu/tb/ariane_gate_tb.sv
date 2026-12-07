@@ -101,7 +101,7 @@ module ariane_gate_tb;
     ariane_axi::req_t    axi_ariane_req;
     ariane_axi::resp_t   axi_ariane_resp;
     rvfi_probes_t rvfi_probes;
-    rvfi_csr_t rvfi_csr;
+    rvfi_csr_t [CVA6Cfg.NrCommitPorts-1:0] rvfi_csr;
     rvfi_instr_t [CVA6Cfg.NrCommitPorts-1:0]  rvfi_instr;
 
     ariane #(
@@ -171,7 +171,7 @@ module ariane_gate_tb;
     .clk_i(clk_i),
     .rst_ni(rst_ni),
     .rvfi_i(rvfi_instr),
-    .rvfi_csr_i(rvfi_csr),
+    .rvfi_csr_i(rvfi_csr[0]),
     .end_of_test_o(rvfi_exit)
   );
 
