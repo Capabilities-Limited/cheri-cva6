@@ -301,6 +301,9 @@ module cva6_hpdcache_wrapper
   );
 
   hpdcache #(
+`ifdef CVA6_DCACHE_CRITICAL_WORD_FIRST
+      .CriticalWordFirst   (1'b1),
+`endif
       .HPDcacheCfg          (HPDcacheCfg),
       .wbuf_timecnt_t       (hpdcache_wbuf_timecnt_t),
       .hpdcache_tag_t       (hpdcache_tag_t),

@@ -112,6 +112,23 @@ Its configuration error output is not connected at the top level.
 - I$ and tag-cache correctable or uncorrectable errors are not counted in a CSR, and there is no error interrupt; the SoC must watch the error signals.
 - A permanent correctable fault livelocks the request.
 
+## Experimental critical-word-first refills
+
+The ECC configuration can enable critical-word-first independently for the I-cache, D-cache and
+root/leaf tag caches with the Verilog build defines `CVA6_ICACHE_CRITICAL_WORD_FIRST`,
+`CVA6_DCACHE_CRITICAL_WORD_FIRST` and `CVA6_TAG_CACHE_CRITICAL_WORD_FIRST`.
+For Verilator, combine them with `+` in the Makefile's `defines` argument.
+Enable these options on a memory path that supports AXI WRAP reads.
+
+Eligible demand refills start on the access chunk containing the requested word.
+On a 64-bit bus a CHERI capability takes two beats, and both beats must arrive before the
+load can complete. The writable caches keep their normal buffered line fill and can return a
+clean load early. Store misses keep the existing buffered response.
+
+An early load sees bus errors in its requested chunk. A later refill error prevents installation
+of the line, so a subsequent access refetches it. The early load can already have completed
+when that later error arrives.
+
 ## Testing
 - `verif/regress/ecc-fault-inj.sh` runs a riscv-tests benchmark (qsort by default) on the Verilator test harness with random single- and double-bit faults injected into the cache SRAMs (`HPDCACHE_FAULT_INJ`).
   It checks the error signals and the `CSR_DCACHE` counters against each other, that single faults and I$ faults are recovered, and that uncorrectable D$ and tag-cache faults end in `HARDWARE_ERROR`.

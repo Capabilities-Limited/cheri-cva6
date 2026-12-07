@@ -182,6 +182,9 @@ module cva6_hpdcache_icache
   assign ecc_cor_err_o = dir_cor_err | dat_cor_err;
 
   hpdcache #(
+`ifdef CVA6_ICACHE_CRITICAL_WORD_FIRST
+      .CriticalWordFirst   (1'b1),
+`endif
       .HPDcacheCfg          (HPDcacheCfg),
       .UncachedLoadOnly     (1'b1),
       .wbuf_timecnt_t       (hpdcache_wbuf_timecnt_t),
@@ -628,6 +631,7 @@ module cva6_hpdcache_icache
     mem_req_read_o.mem_req_command = mem_req_read.mem_req_command;
     mem_req_read_o.mem_req_atomic = mem_req_read.mem_req_atomic;
     mem_req_read_o.mem_req_cacheable = mem_req_read.mem_req_cacheable;
+    mem_req_read_o.mem_req_wrap = mem_req_read.mem_req_wrap;
   end
 
   assign mem_resp_read_valid   = mem_resp_read_valid_i;

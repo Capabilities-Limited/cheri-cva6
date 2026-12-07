@@ -1262,6 +1262,9 @@ localparam int unsigned AxiStrbWidth = AxiDataWidth / 32'd8;
         .allow_flush_when_locked (1'b0),
         // SECDED ECC in the tag caches along with the data cache
         .ecc_en                  (CVA6Cfg.DcacheEccEnable),
+`ifdef CVA6_TAG_CACHE_CRITICAL_WORD_FIRST
+        .tag_cache_critical_word_first(1'b1),
+`endif
         .cap_size                (CapSize),
         .axi_id_width            (ariane_axi_soc::IdWidthSlave),
         .axi_addr_width          (AxiAddrWidth),
