@@ -788,7 +788,7 @@ module axi_burst_splitter_gran_counters #(
 
   logic idq_inp_req, idq_inp_gnt,
         idq_oup_gnt, idq_oup_valid, idq_oup_pop;
-  id_queue #(
+  axi_id_queue #(
     .ID_WIDTH ( $bits(id_t) ),
     .CAPACITY ( MaxTxns     ),
     .FULL_BW  ( FullBW      ),

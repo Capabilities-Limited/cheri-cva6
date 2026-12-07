@@ -350,7 +350,7 @@ module axi_hazard_filter #(
   logic rd_idq_inp_req, rd_idq_inp_gnt, rd_idq_oup_valid;
   id_t  rd_idq_inp_id;
 
-  id_queue #(
+  axi_id_queue #(
     .ID_WIDTH ( AxiIdWidth    ),
     .CAPACITY ( MaxWriteTxns  ),
     .FULL_BW  ( 1'b1          ),
@@ -378,7 +378,7 @@ module axi_hazard_filter #(
   assign rd_idq_inp_req = ar_hs | (aw_hs & aw_atop_r_resp);
   assign rd_idq_inp_id  = ar_hs ? slv_req_i.ar.id : slv_req_i.aw.id;
 
-  id_queue #(
+  axi_id_queue #(
     .ID_WIDTH ( AxiIdWidth    ),
     .CAPACITY ( MaxReadTxns   ),
     .FULL_BW  ( 1'b1          ),
