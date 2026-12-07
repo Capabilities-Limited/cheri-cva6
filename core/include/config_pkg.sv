@@ -64,8 +64,10 @@ package config_pkg;
     int unsigned                 XLEN;
     // Virtual address Size (in bits)
     int unsigned                 VLEN;
-    // Atomic RISC-V extension
-    bit                          RVA;
+    // Atomic RISC-V extension (LR + SC)
+    bit                          RVZalrsc;
+    // Atomic RISC-V extension (Amos)
+    bit                          RVZaamo;
     // Bit manipulation RISC-V extension
     bit                          RVB;
     // Scalar Cryptography RISC-V extension
@@ -319,6 +321,8 @@ package config_pkg;
     bit          XF16ALT;
     bit          XF8;
     bit          RVA;
+    bit          RVZalrsc;
+    bit          RVZaamo;
     bit          RVB;
     bit          ZKN;
     bit          RVV;
