@@ -1698,7 +1698,7 @@ module decoder
             instruction_o.use_ddc = 1'b0;
           end
           // TODO(zarubaf): Ordering
-          if (CVA6Cfg.RVA && instr.stype.funct3 == 3'h0 && CVA6Cfg.CheriPresent) begin
+          if (CVA6Cfg.RVZalrsc && instr.stype.funct3 == 3'h0 && CVA6Cfg.CheriPresent) begin
             unique case (instr.instr[31:27])
               5'h2: begin
                 instruction_o.op = ariane_pkg::AMO_LRB;
@@ -1707,7 +1707,7 @@ module decoder
               5'h3: instruction_o.op = ariane_pkg::AMO_SCB;
               default: illegal_instr = 1'b1;
             endcase
-          end else if (CVA6Cfg.RVA && instr.stype.funct3 == 3'h1 && CVA6Cfg.CheriPresent) begin
+          end else if (CVA6Cfg.RVZalrsc && instr.stype.funct3 == 3'h1 && CVA6Cfg.CheriPresent) begin
             unique case (instr.instr[31:27])
               5'h2: begin
                 instruction_o.op = ariane_pkg::AMO_LRH;
@@ -1717,15 +1717,15 @@ module decoder
               default: illegal_instr = 1'b1;
             endcase
             // words
-          end else if (CVA6Cfg.RVA && instr.stype.funct3 == 3'h2) begin
+          end else if (CVA6Cfg.RVZalrsc && instr.stype.funct3 == 3'h2 && instr.instr[31:27] == 5'h2) begin
+            instruction_o.op = ariane_pkg::AMO_LRW;
+            if (instr.atype.rs2 != 0) illegal_instr = 1'b1;
+          end else if (CVA6Cfg.RVZalrsc && instr.stype.funct3 == 3'h2 && instr.instr[31:27] == 5'h3) begin
+            instruction_o.op = ariane_pkg::AMO_SCW;
+          end else if (CVA6Cfg.RVZaamo && instr.stype.funct3 == 3'h2) begin
             unique case (instr.instr[31:27])
               5'h0: instruction_o.op = ariane_pkg::AMO_ADDW;
               5'h1: instruction_o.op = ariane_pkg::AMO_SWAPW;
-              5'h2: begin
-                instruction_o.op = ariane_pkg::AMO_LRW;
-                if (instr.atype.rs2 != 0) illegal_instr = 1'b1;
-              end
-              5'h3: instruction_o.op = ariane_pkg::AMO_SCW;
               5'h4: instruction_o.op = ariane_pkg::AMO_XORW;
               5'h8: instruction_o.op = ariane_pkg::AMO_ORW;
               5'hC: instruction_o.op = ariane_pkg::AMO_ANDW;
@@ -1736,15 +1736,15 @@ module decoder
               default: illegal_instr = 1'b1;
             endcase
             // double words
-          end else if (CVA6Cfg.IS_XLEN64 && CVA6Cfg.RVA && instr.stype.funct3 == 3'h3) begin
+          end else if (CVA6Cfg.IS_XLEN64 && CVA6Cfg.RVZalrsc && instr.stype.funct3 == 3'h3 && instr.instr[31:27] == 5'h2) begin
+            instruction_o.op = ariane_pkg::AMO_LRD;
+            if (instr.atype.rs2 != 0) illegal_instr = 1'b1;
+          end else if (CVA6Cfg.IS_XLEN64 && CVA6Cfg.RVZalrsc && instr.stype.funct3 == 3'h3 && instr.instr[31:27] == 5'h3) begin
+            instruction_o.op = ariane_pkg::AMO_SCD;
+          end else if (CVA6Cfg.IS_XLEN64 && CVA6Cfg.RVZaamo && instr.stype.funct3 == 3'h3) begin
             unique case (instr.instr[31:27])
               5'h0: instruction_o.op = ariane_pkg::AMO_ADDD;
               5'h1: instruction_o.op = ariane_pkg::AMO_SWAPD;
-              5'h2: begin
-                instruction_o.op = ariane_pkg::AMO_LRD;
-                if (instr.atype.rs2 != 0) illegal_instr = 1'b1;
-              end
-              5'h3: instruction_o.op = ariane_pkg::AMO_SCD;
               5'h4: instruction_o.op = ariane_pkg::AMO_XORD;
               5'h8: instruction_o.op = ariane_pkg::AMO_ORD;
               5'hC: instruction_o.op = ariane_pkg::AMO_ANDD;
@@ -1986,22 +1986,25 @@ module decoder
               end
               3'b011: begin  // Cap AMO instructions
                 // we are going to use the load unit for AMOs
-                if (CVA6Cfg.RVA) begin
+                if (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) begin
                   instruction_o.fu  = STORE;
                   instruction_o.rs1 = instr.atype.rs1;
                   if (instruction_o.rs1 == 5'b0 && !effective_int_mode) illegal_instr = 1'b1;
                   instruction_o.rs2 = instr.atype.rs2;
                   instruction_o.rd = instr.atype.rd;
                   instruction_o.use_ddc = effective_int_mode;
-                  unique case (instr.instr[31:27])
-                    5'b00001: instruction_o.op = ariane_pkg::AMO_SWAPY;
-                    5'b00010: begin
-                      instruction_o.op = ariane_pkg::AMO_LRY;
-                      if (instruction_o.rs2 != 5'b0) illegal_instr = 1'b1;
-                    end
-                    5'b00011: instruction_o.op = ariane_pkg::AMO_SCY;
-                    default:  illegal_instr = 1'b1;
-                  endcase
+                  if (CVA6Cfg.RVZaamo && instr.instr[31:27] == 5'b00001) begin
+                    instruction_o.op = ariane_pkg::AMO_SWAPY;
+                  end else if (CVA6Cfg.RVZalrsc) begin
+                    unique case (instr.instr[31:27])
+                      5'b00010: begin
+                        instruction_o.op = ariane_pkg::AMO_LRY;
+                        if (instruction_o.rs2 != 5'b0) illegal_instr = 1'b1;
+                      end
+                      5'b00011: instruction_o.op = ariane_pkg::AMO_SCY;
+                      default:  illegal_instr = 1'b1;
+                    endcase
+                  end else illegal_instr = 1'b1;
                 end else illegal_instr = 1'b1;
               end
               3'b101: begin  // shifts and YBNDSWI
