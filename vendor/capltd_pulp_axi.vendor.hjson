@@ -15,7 +15,7 @@
         // URL
         url: "https://github.com/Capabilities-Limited/pulp_axi.git",
         // Keep in sync with vendor/capltd/axi_cheri_tagcontroller/Bender.lock.
-        rev: "f5fcd92059d27068deeed4771cba45679728a84e",
+        rev: "cb202fe39fc4e2e0932f492720af453483b4b9e8",
     }
 
     // Exclusions from upstream content
