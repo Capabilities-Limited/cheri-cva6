@@ -98,6 +98,8 @@ module cva6_hpdcache_subsystem
     output logic dcache_dir_cor_err_o,
     // Data cache tag error detected but not corrected - CSR_REGFILE
     output logic dcache_dir_unc_err_o,
+    // Instruction cache ECC error corrected (directory or data) - SUBSYSTEM
+    output logic icache_ecc_cor_err_o,
 
     // AMO request - EX_STAGE
     input  ariane_pkg::amo_req_t                 dcache_amo_req_i,
@@ -377,7 +379,8 @@ module cva6_hpdcache_subsystem
       .mem_req_read_o       (icache_read),
       .mem_resp_read_ready_o(icache_read_resp_ready),
       .mem_resp_read_valid_i(icache_read_resp_valid),
-      .mem_resp_read_i      (icache_read_resp)
+      .mem_resp_read_i      (icache_read_resp),
+      .ecc_cor_err_o        (icache_ecc_cor_err_o)
   );
   //  }}}
 
