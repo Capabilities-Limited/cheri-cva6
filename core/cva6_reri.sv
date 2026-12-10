@@ -62,7 +62,7 @@ module cva6_reri #(
         axi_rsp_o.b.resp = write_error_q ? axi_pkg::RESP_SLVERR : axi_pkg::RESP_OKAY;
         axi_rsp_o.r_valid = atomic_read_q;
         axi_rsp_o.r.id = id_q;
-        axi_rsp_o.r.last = 1'b1;
+        axi_rsp_o.r.last = read_remaining_q == 0;
         axi_rsp_o.r.resp = axi_pkg::RESP_SLVERR;
       end
       ReadResponse: begin
@@ -97,6 +97,7 @@ module cva6_reri #(
                                            axi_req_i.aw.len) ||
                              axi_req_i.aw.lock || axi_req_i.aw.atop != 0;
             atomic_read_q <= axi_req_i.aw.atop[5];
+            read_remaining_q <= axi_req_i.aw.len;
             state_q <= WriteData;
           end else if (axi_req_i.ar_valid) begin
             id_q <= axi_req_i.ar.id;
@@ -115,8 +116,12 @@ module cva6_reri #(
         end
         WriteResponse: begin
           if (axi_req_i.b_ready) write_rsp_q <= 1'b0;
-          if (axi_req_i.r_ready) atomic_read_q <= 1'b0;
-          if ((!write_rsp_q || axi_req_i.b_ready) && (!atomic_read_q || axi_req_i.r_ready))
+          if (atomic_read_q && axi_req_i.r_ready) begin
+            if (read_remaining_q == 0) atomic_read_q <= 1'b0;
+            else read_remaining_q <= read_remaining_q - 1'b1;
+          end
+          if ((!write_rsp_q || axi_req_i.b_ready) &&
+              (!atomic_read_q || (axi_req_i.r_ready && read_remaining_q == 0)))
             state_q <= Idle;
         end
         ReadResponse: if (axi_req_i.r_ready) begin

@@ -98,6 +98,7 @@ module cva6_hpdcache_subsystem
     output logic dcache_dir_cor_err_o,
     // Data cache tag error detected but not corrected - CSR_REGFILE
     output logic dcache_dir_unc_err_o,
+    output ariane_pkg::ras_event_t ras_event_o,
     // Instruction cache ECC error corrected (directory or data) - SUBSYSTEM
     output logic icache_ecc_cor_err_o,
 
@@ -301,6 +302,7 @@ module cva6_hpdcache_subsystem
       .dcache_dat_unc_err_o,
       .dcache_dir_cor_err_o,
       .dcache_dir_unc_err_o,
+      .ras_event_o,
       .wbuffer_empty_o(wbuffer_empty_o),
       .wbuffer_not_ni_o(wbuffer_not_ni_o),
       .hwpf_base_set_i(hwpf_base_set_i),

@@ -377,6 +377,8 @@ module cva6
     output logic icache_ecc_cor_err_o,
     // D$ ECC error corrected, one-cycle pulse (HPDcache only) - SUBSYSTEM
     output logic dcache_ecc_cor_err_o,
+    // Asynchronous write failure for the SoC error record.
+    output ariane_pkg::ras_event_t ras_event_o,
     // D$ uncorrectable ECC error detected, one-cycle pulse (HPDcache only) - SUBSYSTEM
     output logic dcache_ecc_unc_err_o
 );
@@ -1572,6 +1574,7 @@ module cva6
     assign dcache_dat_unc_err_csr = 1'b0;
     assign dcache_dir_cor_err_csr = 1'b0;
     assign dcache_dir_unc_err_csr = 1'b0;
+    assign ras_event_o = '0;
     assign icache_ecc_cor_err_o   = 1'b0;
   end else if (
         CVA6Cfg.DCacheType == config_pkg::HPDCACHE_WT ||
@@ -1620,6 +1623,7 @@ module cva6
         .dcache_dat_unc_err_o (dcache_dat_unc_err_csr),
         .dcache_dir_cor_err_o (dcache_dir_cor_err_csr),
         .dcache_dir_unc_err_o (dcache_dir_unc_err_csr),
+        .ras_event_o,
         .icache_ecc_cor_err_o (icache_ecc_cor_err_o),
 
         .dcache_amo_req_i (amo_req),
@@ -1704,6 +1708,7 @@ module cva6
     assign dcache_dat_unc_err_csr       = 1'b0;
     assign dcache_dir_cor_err_csr       = 1'b0;
     assign dcache_dir_unc_err_csr       = 1'b0;
+    assign ras_event_o = '0;
     assign icache_ecc_cor_err_o         = 1'b0;
     assign inval_ready                  = 1'b1;
     assign miss_vld_bits                = '0;

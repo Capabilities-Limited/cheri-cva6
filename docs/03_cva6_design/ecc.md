@@ -56,15 +56,77 @@ If a D$ user row has an uncorrectable error, all capability tags in that row rea
 
 How the error reaches the core (D$):
 - **Loads:** exception cause 19 (`HARDWARE_ERROR`), with `tval` set to the load address.
-- **Stores:** no exception. The store is **dropped silently**; only the CSR counter and `dcache_ecc_unc_err_o` record it.
+- **Stores:** no synchronous exception. A failed retired store is dropped, and the RV64 ECC SoC records the asynchronous failure in its RERI bank.
 - **LR, SC and AMOs:** exception cause 19 (`HARDWARE_ERROR`), with `tval` 0; the AMO does not update memory and `rd` is not written. The same happens when the access gets an AXI error (`SLVERR` or `DECERR`). The physical address of the access travels with the response (`amo_resp_t.addr`) for a future RAS error record (RERI `addr_info`), but is not reported yet.
 - **Page-table walks:** the walk stops without updating the TLB and raises an access fault of the original access type (cause 1, 5 or 7), as when the PTE access fails a PMP check. The same happens when the PTE read gets an AXI error (`SLVERR` or `DECERR`).
 
 The I$ only raises instruction access faults for bus errors; ECC errors in the I$ are always recovered by refetching.
 
-Errors found when a dirty line is evicted or flushed are not reported: the bad words are written to memory as zeros with no exception or count.
+Errors found while reading a dirty line for writeback generate a RERI event. Uncorrectable words are written as zeros with their tags cleared.
 
-### Over-reporting
+### Asynchronous write error reporting
+
+The RV64 ECC simulation and Xilinx SoCs expose a single RERI record at
+physical address `0x19001000`. The 4 KiB window is uncached. It supports
+naturally aligned little-endian 32-bit and 64-bit MMIO. The bank implements
+the critical uncorrected (UEC) subset of [RERI v1.0](https://docs.riscv.org/reference/ras-eri/_attachments/riscv-reri.pdf).
+
+| Offset | Register | Implemented fields |
+|--------|----------|--------------------|
+| `0x00` | `vendor_n_imp_id` | Zero |
+| `0x08` | `bank_info` | Layout 0, one record, version 1 |
+| `0x10` | `valid_summary` | Summary supported in bit 0, record valid in bit 1 |
+| `0x40` | `control_0` | Logging enable (bit 0), UEC signal (bits 7:6), SINV (48), SRDP (49) |
+| `0x48` | `status_0` | V (0), UEC (3), MO (6), TT (10:8), AIT (15:12), RDIP (23), EC (31:24) |
+| `0x50` | `addr_info_0` | Physical address when AIT is 1 |
+| `0x58–0x68` | `info_0`, `suppl_info_0`, `timestamp_0` | Zero |
+
+Reserved offsets read as zero. Unsupported control and status fields read as zero.
+
+Logging starts enabled. To request a high-priority RAS interrupt on a new UEC,
+write `0x81` to `control_0` and enable `mie[43]` and `mstatus.MIE`. The
+interrupt remains pending until software acknowledges the record. It is
+delivered to M-mode with interrupt cause 43 and cannot be delegated. A second
+UEC retains the first record, sets MO and clears RDIP. Write
+`0x0003_0000_0000_0081` to acknowledge with SRDP and SINV while keeping
+logging and high-priority signaling enabled. With 32-bit MMIO, write `0x3`
+to the control register’s high word at offset `0x44`. An enabled hardware
+event concurrent with acknowledgement can fill the newly freed record.
+Writing a UEC record through `status_0` while it is invalid can exercise
+the handler. The delayed error injection facility is disabled.
+
+The bank reports failed retired stores, uncorrectable SRAM rows read for
+writeback, and failed downstream AXI writes from the writeback, write buffer,
+or response-free store path. The error codes are 3 for cache data, 5 for
+cache directory metadata, and 15 for a downstream write response failure.
+Transaction type is 5 for explicit writes and 7 for implicit writeback or
+write-buffer traffic. A directory error does not carry a physical address.
+A whole-cache flush invalidates a corrupt directory entry without issuing a
+write to an untrusted address. An error raised during a store also omits the address if the bad way
+cannot be identified as the store's hit way. The original synchronous load
+exception path remains in place.
+
+Writeback uses the existing ECC containment policy: an uncorrectable data
+word is written as zeros with its capability tag clear. The flush controller
+still consumes the write response, including an error response, so this
+reporting path does not retain a flush slot. Firmware should treat asynchronous
+UECs as fatal. The record is an independent slave on the SoC AXI crossbar,
+but the hart still needs a working memory path and an interruptible boundary
+to service it. This implementation does not add an NMI or a recovery reset.
+
+`verif/tests/custom/reri/reri_bank_tb.sv` checks the register and acknowledgement
+behavior. `reri_irq.S` in the same directory is a standalone M-mode smoke test
+for WFI, interrupt cause, both MMIO access widths, and an unmapped AXI write.
+Build and run the smoke test with the normal RV64 ECC Verilator harness:
+
+```sh
+riscv64-unknown-elf-gcc -march=rv64imac_zicsr -mabi=lp64 -nostdlib \
+  -Wl,-N,-Ttext=0x80000000 verif/tests/custom/reri/reri_irq.S -o reri_irq.elf
+tohost=0x$(riscv64-unknown-elf-nm reri_irq.elf | awk '$3 == "tohost" {print $1}')
+work-ver/Variane_testharness reri_irq.elf +tohost_addr="$tohost"
+```
+
+## Over-reporting
 An access can fail because of a fault in data it did not ask for:
 - **Directory:** every way of the set is checked, so an uncorrectable directory error in *any* way fails the access, even if it hit in another way.
 - **Data:** the same word index is checked in every valid way, so an uncorrectable error in another *dirty* way of the set fails a load or a partial store.

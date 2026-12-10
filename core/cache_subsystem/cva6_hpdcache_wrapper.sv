@@ -88,6 +88,7 @@ module cva6_hpdcache_wrapper
     output logic                                 dcache_dir_cor_err_o,
     // Data cache tag error detected but not corrected - CSR_REGFILE
     output logic                                 dcache_dir_unc_err_o,
+    output ariane_pkg::ras_event_t               ras_event_o,
 
     // Write buffer status - EX_STAGE
     output logic wbuffer_empty_o,
@@ -300,6 +301,21 @@ module cva6_hpdcache_wrapper
       .hpdcache_rsp_i      (dcache_rsp[NumPorts])
   );
 
+  logic async_write_error, async_write_error_multiple, async_write_error_addr_valid;
+  logic async_write_error_implicit;
+  logic [1:0] async_write_error_kind;
+  logic [HPDcacheCfg.u.paWidth-1:0] async_write_error_addr;
+
+  assign ras_event_o = '{
+      valid: async_write_error,
+      multiple: async_write_error_multiple,
+      addr_valid: async_write_error_addr_valid,
+      paddr: 64'(async_write_error_addr),
+      error_code: async_write_error_kind == 2'd2 ? 8'd15 :
+                  async_write_error_kind == 2'd1 ? 8'd5 : 8'd3,
+      transaction_type: async_write_error_implicit ? 3'd7 : 3'd5
+  };
+
   hpdcache #(
       .HPDcacheCfg          (HPDcacheCfg),
       .wbuf_timecnt_t       (hpdcache_wbuf_timecnt_t),
@@ -366,6 +382,12 @@ module cva6_hpdcache_wrapper
       .evt_cache_dir_unc_err_o(dcache_dir_unc_err_o),
       .evt_cache_dir_cor_err_o(dcache_dir_cor_err_o),
       .evt_cache_dat_unc_err_o(dcache_dat_unc_err_o),
+      .async_write_error_o(async_write_error),
+      .async_write_error_multiple_o(async_write_error_multiple),
+      .async_write_error_addr_valid_o(async_write_error_addr_valid),
+      .async_write_error_addr_o(async_write_error_addr),
+      .async_write_error_kind_o(async_write_error_kind),
+      .async_write_error_implicit_o(async_write_error_implicit),
       .evt_cache_dat_cor_err_o(dcache_dat_cor_err_o),
       .evt_scrub_complete_o   (dcache_scrub_cycle_o),
       .evt_uncached_req_o     (  /* unused */),
