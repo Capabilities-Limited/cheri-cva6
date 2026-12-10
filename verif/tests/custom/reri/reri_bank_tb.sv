@@ -69,6 +69,41 @@ module reri_bank_tb;
     req.r_ready = 0;
   endtask
 
+  task automatic reject_atomic_burst;
+    req.aw_valid = 1;
+    req.aw.addr = 64'h40;
+    req.aw.id = 3;
+    req.aw.size = 3;
+    req.aw.len = 1;
+    req.aw.atop = axi_pkg::ATOP_ATOMICSWAP;
+    do @(posedge clk); while (!rsp.aw_ready);
+    @(negedge clk);
+    req.aw = '0;
+    req.aw_valid = 0;
+    req.w_valid = 1;
+    req.w.strb = '1;
+    req.w.last = 0;
+    do @(posedge clk); while (!rsp.w_ready);
+    @(negedge clk);
+    req.w.last = 1;
+    do @(posedge clk); while (!rsp.w_ready);
+    @(negedge clk);
+    req.w_valid = 0;
+    req.b_ready = 1;
+    do @(posedge clk); while (!rsp.b_valid);
+    assert (rsp.b.id == 3 && rsp.b.resp == axi_pkg::RESP_SLVERR) else $fatal;
+    @(negedge clk);
+    req.b_ready = 0;
+    req.r_ready = 1;
+    for (int beat = 0; beat < 2; beat++) begin
+      do @(posedge clk); while (!rsp.r_valid);
+      assert (rsp.r.id == 3 && rsp.r.resp == axi_pkg::RESP_SLVERR &&
+              rsp.r.last == (beat == 1)) else $fatal;
+      @(negedge clk);
+    end
+    req.r_ready = 0;
+  endtask
+
   task automatic write_error(logic [63:0] addr);
     ras_event = '{valid:1, addr_valid:1, paddr:addr, error_code:3,
                   transaction_type:5, default:'0};
@@ -112,6 +147,7 @@ module reri_bank_tb;
     write_error(64'h1234);
     read_reg('h010, 2, value);
     assert (value == 1 && !irq) else $fatal;
+    reject_atomic_burst();
     $display("RERI bank tests passed");
     $finish;
   end

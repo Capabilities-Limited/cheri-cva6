@@ -69,8 +69,6 @@ module ariane import ariane_pkg::*; #(
   input  noc_resp_t                    noc_resp_i
 );
 
-  assign ras_event_o = '0;
-
   cvxif_req_t  cvxif_req;
   cvxif_resp_t cvxif_resp;
 
@@ -105,6 +103,7 @@ module ariane import ariane_pkg::*; #(
     .hart_id_i            ( hart_id_i                 ),
     .irq_i                ( irq_i                     ),
     .ipi_i                ( ipi_i                     ),
+    .ras_event_o,
     .ras_irq_i            ( ras_irq_i                 ),
     .time_irq_i           ( time_irq_i                ),
     .debug_req_i          ( debug_req_i               ),
