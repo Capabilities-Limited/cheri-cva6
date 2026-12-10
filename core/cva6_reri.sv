@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
-// One RERI v1.0 error record for asynchronous, critical write errors.
+// One RERI v1.0 error record for asynchronous, critical hardware errors.
 module cva6_reri #(
     parameter bit Enabled = 1'b1,
     parameter type axi_req_t = logic,
@@ -14,7 +14,7 @@ module cva6_reri #(
 );
 
   localparam logic [63:0] BankInfo = 64'h0100_0000_0001_0000;
-  localparam logic [31:0] StatusMask = 32'hff80_f749;
+  localparam logic [31:0] StatusMask = 32'hff80_f759;
   typedef enum logic [1:0] {Idle, WriteData, WriteResponse, ReadResponse} state_t;
 
   state_t state_q;
@@ -164,8 +164,8 @@ module cva6_reri #(
         end
         9'h009: if (!status_q[0]) begin
           status_d = status_write & StatusMask;
-          if (status_write[15:12] != 1) status_d[15:12] = '0;
-          if (!(status_write[10:8] inside {3'd0, 3'd5, 3'd7})) status_d[10:8] = '0;
+          if (!(status_write[15:12] inside {4'd1, 4'd3})) status_d[15:12] = '0;
+          if (!(status_write[10:8] inside {3'd0, 3'd4, 3'd5, 3'd7})) status_d[10:8] = '0;
           if (status_write[31:24] inside {[8'd28:8'd63]}) status_d[31:24] = '0;
           // A software-created record can exercise the interrupt handler.
           notify_d = log_q && signal_q && status_d[0] && status_d[3];
@@ -176,20 +176,24 @@ module cva6_reri #(
     end
 
     if (Enabled && event_i.valid && log_q) begin
-      if (status_q[0] && status_q[3] && status_d[0]) begin
+      // A precise trap takes priority over an older asynchronous record so
+      // a synchronous handler can read its own error code.
+      if (status_q[0] && status_q[3] && status_d[0] &&
+          (!event_i.synchronous || status_q[4])) begin
         status_d[6] = 1'b1;
         status_d[23] = 1'b0;
       end else begin
         status_d = '0;
         status_d[0] = 1'b1;
         status_d[3] = 1'b1;
-        status_d[6] = event_i.multiple;
+        status_d[4] = event_i.synchronous;
+        status_d[6] = event_i.multiple || (status_q[0] && status_q[3] && !invalidate);
         status_d[10:8] = event_i.transaction_type;
-        status_d[12] = event_i.addr_valid;
+        status_d[15:12] = event_i.addr_valid ? (event_i.addr_virtual ? 4'd3 : 4'd1) : 4'd0;
         status_d[23] = !status_q[0] || invalidate;
         status_d[31:24] = event_i.error_code;
-        address_d = event_i.addr_valid ? event_i.paddr : '0;
-        notify_d = signal_d;
+        address_d = event_i.addr_valid ? event_i.address : '0;
+        notify_d |= signal_d && event_i.notify;
       end
     end
   end

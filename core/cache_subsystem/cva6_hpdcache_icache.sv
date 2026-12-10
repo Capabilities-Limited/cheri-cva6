@@ -249,6 +249,8 @@ module cva6_hpdcache_icache
       .evt_cache_dir_unc_err_o(  /* unused: never set without write-back */),
       .evt_cache_dir_cor_err_o(dir_cor_err),
       .evt_cache_dat_unc_err_o(  /* unused: never set without write-back */),
+      .core_rsp_error_kind_o (),
+      .core_rsp_error_addr_valid_o (),
       .async_write_error_o (),
       .async_write_error_multiple_o (),
       .async_write_error_addr_valid_o (),

@@ -193,7 +193,9 @@ module cva6_hpdcache_wrapper
           .hpdcache_req_pma_o  (dcache_req_pma[r]),
 
           .hpdcache_rsp_valid_i(dcache_rsp_valid[r]),
-          .hpdcache_rsp_i      (dcache_rsp[r])
+          .hpdcache_rsp_i      (dcache_rsp[r]),
+          .hpdcache_rsp_error_kind_i(rsp_error_kind),
+          .hpdcache_rsp_error_addr_valid_i(rsp_error_addr_valid)
       );
     end
 
@@ -231,7 +233,9 @@ module cva6_hpdcache_wrapper
         .hpdcache_req_pma_o  (dcache_req_pma[NumPorts-1]),
 
         .hpdcache_rsp_valid_i(dcache_rsp_valid[NumPorts-1]),
-        .hpdcache_rsp_i      (dcache_rsp[NumPorts-1])
+        .hpdcache_rsp_i      (dcache_rsp[NumPorts-1]),
+        .hpdcache_rsp_error_kind_i(hpdcache_pkg::HPDCACHE_RSP_ERR_UNSPEC),
+        .hpdcache_rsp_error_addr_valid_i(1'b0)
     );
   endgenerate
 
@@ -301,6 +305,9 @@ module cva6_hpdcache_wrapper
       .hpdcache_rsp_i      (dcache_rsp[NumPorts])
   );
 
+  hpdcache_pkg::hpdcache_rsp_error_e rsp_error_kind;
+  logic rsp_error_addr_valid;
+
   logic async_write_error, async_write_error_multiple, async_write_error_addr_valid;
   logic async_write_error_implicit;
   logic [1:0] async_write_error_kind;
@@ -310,10 +317,13 @@ module cva6_hpdcache_wrapper
       valid: async_write_error,
       multiple: async_write_error_multiple,
       addr_valid: async_write_error_addr_valid,
-      paddr: 64'(async_write_error_addr),
-      error_code: async_write_error_kind == 2'd2 ? 8'd15 :
-                  async_write_error_kind == 2'd1 ? 8'd5 : 8'd3,
-      transaction_type: async_write_error_implicit ? 3'd7 : 3'd5
+      address: 64'(async_write_error_addr),
+      error_code: async_write_error_kind == 2'd2 ? ariane_pkg::RasEcInterconnect :
+                  async_write_error_kind == 2'd1 ? ariane_pkg::RasEcCacheDirectory :
+                                                   ariane_pkg::RasEcCacheData,
+      transaction_type: async_write_error_implicit ? 3'd7 : 3'd5,
+      notify: 1'b1,
+      default: '0
   };
 
   hpdcache #(
@@ -382,6 +392,8 @@ module cva6_hpdcache_wrapper
       .evt_cache_dir_unc_err_o(dcache_dir_unc_err_o),
       .evt_cache_dir_cor_err_o(dcache_dir_cor_err_o),
       .evt_cache_dat_unc_err_o(dcache_dat_unc_err_o),
+      .core_rsp_error_kind_o(rsp_error_kind),
+      .core_rsp_error_addr_valid_o(rsp_error_addr_valid),
       .async_write_error_o(async_write_error),
       .async_write_error_multiple_o(async_write_error_multiple),
       .async_write_error_addr_valid_o(async_write_error_addr_valid),

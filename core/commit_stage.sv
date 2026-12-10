@@ -419,6 +419,8 @@ module commit_stage
     exception_o.tval2 = '0;
     exception_o.tinst = '0;
     exception_o.gva   = 1'b0;
+    exception_o.hw_error_code = '0;
+    exception_o.hw_error_addr_valid = 1'b0;
 
     // we need a valid instruction in the commit stage
     if (commit_instr_i[0].valid && !commit_drop_i[0]) begin
