@@ -111,6 +111,7 @@ sources:
       - core/cva6_rvfi_probes.sv
       - core/cva6_fifo_v3.sv
       # Top-level source files (not necessarily instantiated at the top of the cva6).
+      - core/cva6_reri.sv
       - core/cva6.sv
       - core/aes.sv
       - core/alu.sv

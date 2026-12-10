@@ -63,10 +63,13 @@ module ariane import ariane_pkg::*; #(
   // RISC-V formal interface port (`rvfi`):
   // Can be left open when formal tracing is not needed.
   output rvfi_probes_t rvfi_probes_o,
+  output ariane_pkg::ras_event_t ras_event_o,
   // memory side
   output noc_req_t                     noc_req_o,
   input  noc_resp_t                    noc_resp_i
 );
+
+  assign ras_event_o = '0;
 
   cvxif_req_t  cvxif_req;
   cvxif_resp_t cvxif_resp;
