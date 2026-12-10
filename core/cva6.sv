@@ -26,6 +26,7 @@ module cva6
     ),
 
     // RVFI PROBES
+    parameter bit RasIrqEn = 1'b0,
     parameter type rvfi_probes_instr_t = `RVFI_PROBES_INSTR_T(CVA6Cfg),
     parameter type rvfi_probes_csr_t = `RVFI_PROBES_CSR_T(CVA6Cfg),
     parameter type rvfi_probes_t = struct packed {
@@ -358,6 +359,7 @@ module cva6
     input logic ipi_i,
     // Timer (async) interrupt - SUBSYSTEM
     input logic time_irq_i,
+    input logic ras_irq_i,
     // Debug (async) request - SUBSYSTEM
     input logic debug_req_i,
     // Probes to build RVFI, can be left open when not used - RVFI
@@ -1268,6 +1270,7 @@ module cva6
   // CSR
   // ---------
   csr_regfile #(
+      .RasIrqEn (RasIrqEn),
       .CVA6Cfg           (CVA6Cfg),
       .exception_t       (exception_t),
       .jvt_t             (jvt_t),
@@ -1279,6 +1282,7 @@ module cva6
       .clk_i,
       .rst_ni,
       .time_irq_i,
+      .ras_irq_i,
       .flush_o                 (flush_csr_ctrl),
       .halt_csr_o              (halt_csr_ctrl),
       .commit_instr_i          (commit_instr_id_commit[0]),

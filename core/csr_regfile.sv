@@ -20,6 +20,7 @@ module csr_regfile
   import cva6_cheri_pkg::*;
 #(
     parameter config_pkg::cva6_cfg_t CVA6Cfg            = config_pkg::cva6_cfg_empty,
+    parameter bit RasIrqEn = 1'b0,
     parameter type                   exception_t        = logic,
     parameter type                   jvt_t              = logic,
     parameter type                   irq_ctrl_t         = logic,
@@ -35,6 +36,7 @@ module csr_regfile
     input logic rst_ni,
     // Timer threw an interrupt - SUBSYSTEM
     input logic time_irq_i,
+    input logic ras_irq_i,
     // send a flush request out when a CSR with a side effect changes - CONTROLLER
     output logic flush_o,
     // halt requested - CONTROLLER
@@ -2064,7 +2066,8 @@ module csr_regfile
               end
             end
           end
-          mie_d = (mie_q & ~mask) | (csr_wdata & mask); // we only support supervisor and M-mode interrupts
+          if (RasIrqEn) mask |= CVA6Cfg.XLEN'(riscv::MIP_RAS_HIGH);
+          mie_d = (mie_q & ~mask) | (csr_wdata & mask);
         end
 
         riscv::CSR_MTVEC: begin
@@ -2479,6 +2482,10 @@ module csr_regfile
     mip_d[riscv::IRQ_M_SOFT] = CVA6Cfg.SoftwareInterruptEn && ipi_i;
     // Timer interrupt pending, coming from platform timer
     mip_d[riscv::IRQ_M_TIMER] = time_irq_i;
+    if (RasIrqEn && CVA6Cfg.XLEN == 64) begin
+      mip_d = (mip_d & ~CVA6Cfg.XLEN'(riscv::MIP_RAS_HIGH)) |
+              (ras_irq_i ? CVA6Cfg.XLEN'(riscv::MIP_RAS_HIGH) : '0);
+    end
 
     // -----------------------
     // Manage Exception Stack

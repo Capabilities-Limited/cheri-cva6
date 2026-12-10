@@ -2228,6 +2228,13 @@ module decoder
       interrupt_cause = INTERRUPTS.M_EXT;
     end
 
+    // Machine high-priority RAS interrupt. The M-mode CSR mask excludes it
+    // from delegation and is zero on configurations without a RAS source.
+    if (|(irq_ctrl_i.mip & irq_ctrl_i.mie & CVA6Cfg.XLEN'(riscv::MIP_RAS_HIGH))) begin
+      interrupt_cause = (CVA6Cfg.XLEN'(1) << (CVA6Cfg.XLEN - 1)) |
+                        CVA6Cfg.XLEN'(riscv::IRQ_RAS_HIGH);
+    end
+
     if (interrupt_cause[CVA6Cfg.XLEN-1] && irq_ctrl_i.global_enable) begin
       // However, if bit i in mideleg is set, interrupts are considered to be globally enabled if the hart’s current privilege
       // mode equals the delegated privilege mode (S or U) and that mode’s interrupt enable bit
