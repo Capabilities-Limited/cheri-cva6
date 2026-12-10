@@ -344,6 +344,8 @@ package riscv;
   localparam int unsigned IRQ_VS_EXT = 10;
   localparam int unsigned IRQ_M_EXT = 11;
   localparam int unsigned IRQ_HS_EXT = 12;
+  localparam int unsigned IRQ_RAS_HIGH = 43;
+  localparam logic [63:0] MIP_RAS_HIGH = 64'b1 << IRQ_RAS_HIGH;
 
   localparam logic [31:0] MIP_SSIP = 1 << IRQ_S_SOFT;
   localparam logic [31:0] MIP_VSSIP = 1 << IRQ_VS_SOFT;

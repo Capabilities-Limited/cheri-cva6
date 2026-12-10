@@ -16,6 +16,7 @@
 
 module ariane import ariane_pkg::*; #(
   parameter config_pkg::cva6_cfg_t CVA6Cfg = config_pkg::cva6_cfg_empty,
+  parameter bit RasIrqEn = 1'b0,
   parameter type rvfi_probes_instr_t = logic,
   parameter type rvfi_probes_csr_t = logic,
   parameter type rvfi_probes_t = struct packed {
@@ -56,6 +57,7 @@ module ariane import ariane_pkg::*; #(
   input  logic [1:0]                   irq_i,        // level sensitive IR lines, mip & sip (async)
   input  logic                         ipi_i,        // inter-processor interrupts (async)
   // Timer facilities
+  input  logic                         ras_irq_i,
   input  logic                         time_irq_i,   // timer interrupt in (async)
   input  logic                         debug_req_i,  // debug request (async)
   // RISC-V formal interface port (`rvfi`):
@@ -71,6 +73,7 @@ module ariane import ariane_pkg::*; #(
 
   cva6 #(
     .CVA6Cfg ( CVA6Cfg ),
+    .RasIrqEn ( RasIrqEn ),
     .rvfi_probes_instr_t ( rvfi_probes_instr_t ),
     .rvfi_probes_csr_t ( rvfi_probes_csr_t ),
     .rvfi_probes_t ( rvfi_probes_t ),
@@ -99,6 +102,7 @@ module ariane import ariane_pkg::*; #(
     .hart_id_i            ( hart_id_i                 ),
     .irq_i                ( irq_i                     ),
     .ipi_i                ( ipi_i                     ),
+    .ras_irq_i            ( ras_irq_i                 ),
     .time_irq_i           ( time_irq_i                ),
     .debug_req_i          ( debug_req_i               ),
     .rvfi_probes_o        ( rvfi_probes_o             ),
