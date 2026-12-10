@@ -57,7 +57,9 @@ module cva6_hpdcache_if_adapter
 
     //  Response port from the L1 Dcache
     input logic          hpdcache_rsp_valid_i,
-    input hpdcache_rsp_t hpdcache_rsp_i
+    input hpdcache_rsp_t hpdcache_rsp_i,
+    input hpdcache_pkg::hpdcache_rsp_error_e hpdcache_rsp_error_kind_i,
+    input logic hpdcache_rsp_error_addr_valid_i
 );
   //  }}}
 
@@ -116,6 +118,18 @@ module cva6_hpdcache_if_adapter
       assign cva6_req_o.data_rdata = hpdcache_rsp_i.rdata;
       assign cva6_req_o.data_rid = hpdcache_rsp_i.tid;
       assign cva6_req_o.data_error = hpdcache_rsp_i.error;
+      assign cva6_req_o.data_error_addr_valid = hpdcache_rsp_error_addr_valid_i;
+      always_comb begin
+        case (hpdcache_rsp_error_kind_i)
+          hpdcache_pkg::HPDCACHE_RSP_ERR_DATA_ECC:
+            cva6_req_o.data_error_code = ariane_pkg::RasEcCacheData;
+          hpdcache_pkg::HPDCACHE_RSP_ERR_DIR_ECC:
+            cva6_req_o.data_error_code = ariane_pkg::RasEcCacheDirectory;
+          hpdcache_pkg::HPDCACHE_RSP_ERR_DOWNSTREAM:
+            cva6_req_o.data_error_code = ariane_pkg::RasEcInterconnect;
+          default: cva6_req_o.data_error_code = ariane_pkg::RasEcUnspecified;
+        endcase
+      end
       assign cva6_req_o.data_gnt = hpdcache_req_ready_i;
 
       //  Assertions
@@ -396,6 +410,8 @@ module cva6_hpdcache_if_adapter
       assign cva6_req_o.data_rid = hpdcache_rsp_i.tid;
       //  errors are only reported to loads (as in upstream CVA6)
       assign cva6_req_o.data_error = 1'b0;
+      assign cva6_req_o.data_error_code = '0;
+      assign cva6_req_o.data_error_addr_valid = 1'b0;
       assign cva6_req_o.data_gnt = hpdcache_req_ready_i;
 
       assign cva6_amo_resp.ack = hpdcache_rsp_valid_i && (hpdcache_rsp_i.tid == '1);

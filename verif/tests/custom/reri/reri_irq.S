@@ -40,6 +40,8 @@ _start:
 
     .balign 4
 trap:
+    li t1, 2
+    beq s1, t1, check_read_error
     csrr t0, mcause
     li t1, (1 << 63) | 43
     bne t0, t1, fail
@@ -62,7 +64,7 @@ acknowledge:
     lw t0, 16(s0)
     li t1, 1
     bne t0, t1, fail
-    bnez s1, pass
+    bnez s1, resume_read_error
     li s1, 1
     la t0, test_write_error
     csrw mepc, t0
@@ -74,7 +76,31 @@ test_write_error:
     fence iorw, iorw
 1:  j 1b
 
-pass:
+resume_read_error:
+    li s1, 2
+    la t0, test_read_error
+    csrw mepc, t0
+    mret
+
+test_read_error:
+    li t0, RERI_BASE + 0x1000
+    ld t1, 0(t0)
+    j fail
+
+check_read_error:
+    csrr t0, mcause
+    li t1, 19
+    bne t0, t1, fail
+    ld t0, 72(s0)
+    li t1, 0x0f803419  /* Interconnect, explicit read, VA, precise priority. */
+    bne t0, t1, fail
+    ld t0, 80(s0)
+    li t1, RERI_BASE + 0x1000
+    bne t0, t1, fail
+    csrr t0, mip
+    li t1, MIE_RAS
+    and t0, t0, t1
+    bnez t0, fail
     li t0, 1
     j finish
 

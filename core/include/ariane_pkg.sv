@@ -29,11 +29,20 @@
 /// moved out to favour a fully parameterizable core.
 package ariane_pkg;
 
+  // RERI v1.0, table 6.
+  localparam logic [7:0] RasEcUnspecified = 8'd1;
+  localparam logic [7:0] RasEcCacheData = 8'd3;
+  localparam logic [7:0] RasEcCacheDirectory = 8'd5;
+  localparam logic [7:0] RasEcInterconnect = 8'd15;
+
   typedef struct packed {
     logic valid;
     logic multiple;
+    logic synchronous;
+    logic notify;
     logic addr_valid;
-    logic [63:0] paddr;
+    logic addr_virtual;
+    logic [63:0] address;
     logic [7:0] error_code;
     logic [2:0] transaction_type;
   } ras_event_t;

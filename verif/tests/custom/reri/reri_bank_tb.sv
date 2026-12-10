@@ -39,7 +39,7 @@ module reri_bank_tb;
     req.w.last = 1;
     req.w.data = data;
     req.w.strb = strb;
-    if (concurrent_event) ras_event = '{valid:1, error_code:5, transaction_type:5, default:'0};
+    if (concurrent_event) ras_event = '{valid:1, notify:1, error_code:5, transaction_type:5, default:'0};
     do @(posedge clk); while (!rsp.w_ready);
     @(negedge clk);
     req.w_valid = 0;
@@ -105,7 +105,7 @@ module reri_bank_tb;
   endtask
 
   task automatic write_error(logic [63:0] addr);
-    ras_event = '{valid:1, addr_valid:1, paddr:addr, error_code:3,
+    ras_event = '{valid:1, notify:1, addr_valid:1, address:addr, error_code:3,
                   transaction_type:5, default:'0};
     @(negedge clk);
     ras_event = '0;
@@ -147,6 +147,26 @@ module reri_bank_tb;
     write_error(64'h1234);
     read_reg('h010, 2, value);
     assert (value == 1 && !irq) else $fatal;
+    write_reg('h040, 2, 'h81, 'h0f);
+    ras_event = '{valid:1, synchronous:1, addr_valid:1, addr_virtual:1, address:64'h8000,
+                  error_code:3, transaction_type:4, default:'0};
+    @(negedge clk);
+    ras_event = '0;
+    assert (!irq) else $fatal;
+    read_reg('h048, 3, value);
+    assert (value == 64'h0380_3419) else $fatal;
+    // A precise load exception has priority over a pending asynchronous record.
+    write_reg('h044, 2, 64'h0003_0000_0000_0000, 'hf0);
+    write_error(64'h1000);
+    assert (irq) else $fatal;
+    ras_event = '{valid:1, synchronous:1, error_code:5, transaction_type:4, default:'0};
+    @(negedge clk);
+    ras_event = '0;
+    assert (irq) else $fatal;
+    read_reg('h048, 3, value);
+    assert (value == 64'h0500_0459) else $fatal;
+    read_reg('h050, 3, value);
+    assert (value == 0) else $fatal;
     reject_atomic_burst();
     $display("RERI bank tests passed");
     $finish;

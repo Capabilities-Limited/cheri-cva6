@@ -268,6 +268,8 @@ module load_unit
     ex_o.tval2 = '0;
     ex_o.tinst = '0;
     ex_o.gva   = 1'b0;
+    ex_o.hw_error_code = '0;
+    ex_o.hw_error_addr_valid = 1'b0;
     if (CVA6Cfg.RVH) begin
       ex_o.tval2 = ex_i.tval2;
       ex_o.tinst = ex_i.tinst;
@@ -278,6 +280,8 @@ module load_unit
     end
     if (ld_data_error) begin
       ex_o.cause = riscv::HARDWARE_ERROR;
+      ex_o.hw_error_code = req_port_i.data_error_code;
+      ex_o.hw_error_addr_valid = CVA6Cfg.TvalEn && req_port_i.data_error_addr_valid;
       if (CVA6Cfg.TvalEn) begin
         ex_o.tval = ldbuf_rdata.vaddr;
       end

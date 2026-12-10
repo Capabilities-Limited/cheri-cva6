@@ -50,6 +50,8 @@ module cva6
       logic [CVA6Cfg.GPLEN-1:0] tval2;  // additional information when the causing exception in a guest exception
       logic [31:0] tinst;  // transformed instruction information
       logic gva;  // signals when a guest virtual address is written to tval
+      logic [7:0] hw_error_code;  // RERI code carried with a hardware-error exception
+      logic hw_error_addr_valid;
       logic valid;
     },
 
@@ -250,6 +252,8 @@ module cva6
       logic [CVA6Cfg.CLEN-1:0]              data_rdata;
       logic [CVA6Cfg.DCACHE_USER_WIDTH-1:0] data_ruser;
       logic                                 data_error;
+      logic [7:0]                           data_error_code;
+      logic                                 data_error_addr_valid;
     },
 
     // Accelerator - CVA6
@@ -421,6 +425,7 @@ module cva6
   // ------------------------------------------
   riscv::priv_lvl_t                             priv_lvl;
   logic                                         v;
+  ariane_pkg::ras_event_t async_ras_event;
   exception_t                                   ex_commit;  // exception from commit stage
   bp_resolve_t                                  resolved_branch;
   logic             [        CVA6Cfg.PCLEN-1:0] pc_commit;
@@ -655,6 +660,26 @@ module cva6
   // D$ ECC error pulses for the SoC: directory and data errors ORed together
   assign dcache_ecc_cor_err_o = dcache_dat_cor_err_csr | dcache_dir_cor_err_csr;
   assign dcache_ecc_unc_err_o = dcache_dat_unc_err_csr | dcache_dir_unc_err_csr;
+
+  // The scoreboard carries the reason with the exception. A speculative or
+  // squashed response must never be reported as an architectural trap.
+  always_comb begin
+    ras_event_o = async_ras_event;
+    if (RasIrqEn && ex_commit.valid && ex_commit.cause == riscv::HARDWARE_ERROR) begin
+      ras_event_o = '{
+          valid: 1'b1,
+          multiple: async_ras_event.valid,
+          synchronous: 1'b1,
+          notify: async_ras_event.valid,
+          addr_valid: ex_commit.hw_error_addr_valid,
+          addr_virtual: 1'b1,
+          address: 64'(ex_commit.tval),
+          error_code: ex_commit.hw_error_code == 0 ?
+                      ariane_pkg::RasEcUnspecified : ex_commit.hw_error_code,
+          transaction_type: 3'd4
+      };
+    end
+  end
   logic csr_write_fflags_commit_cs;
   logic icache_en_csr;
   logic acc_cons_en_csr;
@@ -1574,7 +1599,7 @@ module cva6
     assign dcache_dat_unc_err_csr = 1'b0;
     assign dcache_dir_cor_err_csr = 1'b0;
     assign dcache_dir_unc_err_csr = 1'b0;
-    assign ras_event_o = '0;
+    assign async_ras_event = '0;
     assign icache_ecc_cor_err_o   = 1'b0;
   end else if (
         CVA6Cfg.DCacheType == config_pkg::HPDCACHE_WT ||
@@ -1623,7 +1648,7 @@ module cva6
         .dcache_dat_unc_err_o (dcache_dat_unc_err_csr),
         .dcache_dir_cor_err_o (dcache_dir_cor_err_csr),
         .dcache_dir_unc_err_o (dcache_dir_unc_err_csr),
-        .ras_event_o,
+        .ras_event_o (async_ras_event),
         .icache_ecc_cor_err_o (icache_ecc_cor_err_o),
 
         .dcache_amo_req_i (amo_req),
@@ -1708,7 +1733,7 @@ module cva6
     assign dcache_dat_unc_err_csr       = 1'b0;
     assign dcache_dir_cor_err_csr       = 1'b0;
     assign dcache_dir_unc_err_csr       = 1'b0;
-    assign ras_event_o = '0;
+    assign async_ras_event = '0;
     assign icache_ecc_cor_err_o         = 1'b0;
     assign inval_ready                  = 1'b1;
     assign miss_vld_bits                = '0;

@@ -64,7 +64,7 @@ The I$ only raises instruction access faults for bus errors; ECC errors in the I
 
 Errors found while reading a dirty line for writeback generate a RERI event. Uncorrectable words are written as zeros with their tags cleared.
 
-### Asynchronous write error reporting
+### RERI error reporting
 
 The RV64 ECC simulation and Xilinx SoCs expose a single RERI record at
 physical address `0x19001000`. The 4 KiB window is uncached. It supports
@@ -77,8 +77,8 @@ the critical uncorrected (UEC) subset of [RERI v1.0](https://docs.riscv.org/refe
 | `0x08` | `bank_info` | Layout 0, one record, version 1 |
 | `0x10` | `valid_summary` | Summary supported in bit 0, record valid in bit 1 |
 | `0x40` | `control_0` | Logging enable (bit 0), UEC signal (bits 7:6), SINV (48), SRDP (49) |
-| `0x48` | `status_0` | V (0), UEC (3), MO (6), TT (10:8), AIT (15:12), RDIP (23), EC (31:24) |
-| `0x50` | `addr_info_0` | Physical address when AIT is 1 |
+| `0x48` | `status_0` | V (0), UEC (3), PRI (5:4), MO (6), TT (10:8), AIT (15:12), RDIP (23), EC (31:24) |
+| `0x50` | `addr_info_0` | Physical address when AIT is 1, virtual address when AIT is 3 |
 | `0x58–0x68` | `info_0`, `suppl_info_0`, `timestamp_0` | Zero |
 
 Reserved offsets read as zero. Unsupported control and status fields read as zero.
@@ -86,8 +86,12 @@ Reserved offsets read as zero. Unsupported control and status fields read as zer
 Logging starts enabled. To request a high-priority RAS interrupt on a new UEC,
 write `0x81` to `control_0` and enable `mie[43]` and `mstatus.MIE`. The
 interrupt remains pending until software acknowledges the record. It is
-delivered to M-mode with interrupt cause 43 and cannot be delegated. A second
-UEC retains the first record, sets MO and clears RDIP. Write
+delivered to M-mode with interrupt cause 43 and cannot be delegated. A
+second UEC of the same priority retains the first record, sets MO and clears
+RDIP. A committed `HARDWARE_ERROR` load exception records a UEC at PRI 1
+and transaction type 4 (explicit read). It can replace an asynchronous
+record at PRI 0, preserving any already-pending interrupt. A synchronous
+record by itself does not raise interrupt 43. Write
 `0x0003_0000_0000_0081` to acknowledge with SRDP and SINV while keeping
 logging and high-priority signaling enabled. With 32-bit MMIO, write `0x3`
 to the control register’s high word at offset `0x44`. An enabled hardware
@@ -95,16 +99,30 @@ event concurrent with acknowledgement can fill the newly freed record.
 Writing a UEC record through `status_0` while it is invalid can exercise
 the handler. The delayed error injection facility is disabled.
 
-The bank reports failed retired stores, uncorrectable SRAM rows read for
-writeback, and failed downstream AXI writes from the writeback, write buffer,
-or response-free store path. The error codes are 3 for cache data, 5 for
-cache directory metadata, and 15 for a downstream write response failure.
-Transaction type is 5 for explicit writes and 7 for implicit writeback or
-write-buffer traffic. A directory error does not carry a physical address.
-A whole-cache flush invalidates a corrupt directory entry without issuing a
-write to an untrusted address. An error raised during a store also omits the address if the bad way
-cannot be identified as the store's hit way. The original synchronous load
-exception path remains in place.
+The bank records the following error codes in `status_0.ec`:
+
+| EC | Source |
+|----|--------|
+| 1 | Hardware-error exception without a classified response |
+| 3 | Uncorrectable cache data or capability-tag SRAM error |
+| 5 | Uncorrectable cache directory metadata |
+| 15 | Failed downstream AXI read or write response |
+
+HPDCache sends the load error class alongside the response. CVA6 carries it
+with the load exception through the scoreboard and records it when the trap
+commits. A synchronous record can report the faulting virtual address if it
+identifies the affected access. Directory faults and ECC faults in a
+different way of the indexed set omit the address. The downstream AXI
+response does not identify whether the original error came from the tag
+controller, memory, or another target, so EC 15 identifies the boundary at
+which the failure was observed.
+
+Asynchronous records cover failed retired stores, uncorrectable SRAM rows
+read for writeback, and failed downstream writes from the writeback, write
+buffer, or response-free store path. Transaction type is 5 for explicit
+writes and 7 for implicit writeback or write-buffer traffic. A whole-cache
+flush invalidates a corrupt directory entry without issuing a write to an
+untrusted address.
 
 Writeback uses the existing ECC containment policy: an uncorrectable data
 word is written as zeros with its capability tag clear. The flush controller
@@ -116,7 +134,8 @@ to service it. This implementation does not add an NMI or a recovery reset.
 
 `verif/tests/custom/reri/reri_bank_tb.sv` checks the register and acknowledgement
 behavior. `reri_irq.S` in the same directory is a standalone M-mode smoke test
-for WFI, interrupt cause, both MMIO access widths, and an unmapped AXI write.
+for WFI, interrupt cause, both MMIO access widths, and unmapped AXI writes
+and reads. The read test checks the error code from the hardware-error trap.
 Build and run the smoke test with the normal RV64 ECC Verilator harness:
 
 ```sh
