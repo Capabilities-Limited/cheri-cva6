@@ -24,7 +24,10 @@ The MSHRs, replay table, write buffer and refill FIFOs are not protected.
 When a correctible error is detected, the request waits in the replay table while the error handler writes the corrected directory entry, data row and tags back to the RAMs; the request is then replayed, reading the corrected data.
 D$ errors are counted in the `CSR_DCACHE` (0x7C1) counters: directory and data, correctable (and also uncorrectable), 4 bits each, saturating, clearable by writing the CSR.
 I$ and tag-cache errors are not counted; they appear only on the error signals below.
-A permanent fault that keeps producing correctable errors replays the request forever (livelock).
+For the integrated I$ and D$, each cacheable request gets one ECC recovery attempt.
+If the retry still detects an ECC error, the cache completes the request with an
+error and releases its replay entry. The limit applies per request, so separate
+accesses to the same faulty cell can each report an error.
 
 ## Error signals for the SoC
 Each cache drives one-cycle pulses that an SoC can watch, e.g. to count errors or raise an interrupt.
@@ -33,14 +36,14 @@ Directory and data (including capability-tag) errors are ORed together.
 | Module | Output | Pulses when |
 |---|---|---|
 | `cva6` | `dcache_ecc_cor_err_o` | A D$ error was corrected, or an uncorrectable error hit a clean line (recovered by refetching) |
-| `cva6` | `dcache_ecc_unc_err_o` | A D$ error could not be recovered (dirty data or directory) |
-| `cva6` | `icache_ecc_cor_err_o` | An I$ error was detected; the I$ is read-only, so every error is recovered and there is no uncorrectable output |
+| `cva6` | `dcache_ecc_unc_err_o` | A D$ request failed due to ECC, including after exhausting its retry |
+| `cva6` | `icache_ecc_cor_err_o` | An I$ error triggered recovery. A failed retry returns an instruction access fault |
 | `axi_tagctrl_top` | `ecc_cor_err_o` | As for the D$, in the root or leaf tag cache |
 | `axi_tagctrl_top` | `ecc_unc_err_o` | As for the D$, in the root or leaf tag cache |
 
 The D$ pair carries the same events as the `CSR_DCACHE` counters.
 A pulse means an access detected the error, so the over-reporting rules below apply.
-A permanent correctable fault pulses on every replay.
+The first recoverable error pulses the correctable output. A failed D$ retry pulses the uncorrectable output.
 Errors found only on eviction or flush do not pulse.
 The outputs are 0 without ECC, and the `cva6` ones are 0 for non-HPDcache caches.
 
@@ -60,7 +63,24 @@ How the error reaches the core (D$):
 - **AMOs:** no exception; the AMO completes without updating memory.
 - **Page-table walks:** the error is ignored and the walker uses the returned data.
 
-The I$ only raises instruction access faults for bus errors; ECC errors in the I$ are always recovered by refetching.
+The I$ raises an instruction access fault for a bus error or if its ECC recovery
+attempt fails.
+
+### Uncached D-cache operation after a persistent fault
+
+On the RV64 ECC configuration, firmware can enter uncached D-cache operation by
+executing `fence iorw, iorw` to write back dirty lines, then clearing bit 0 of
+`CSR_DCACHE` (0x7C1). The fence waits for the D-cache flush on this configuration.
+Subsequent accesses use the uncached path, which also invalidates matching clean
+lines. Leave the cache disabled until the hardware fault is addressed.
+
+This sequence can preserve memory when a persistent single-bit data fault still
+allows ECC to reconstruct every dirty word during writeback. A RERI cache-data
+error code alone does not establish that condition. An uncorrectable dirty word,
+an untrustworthy directory, or a writeback failure can lose committed data.
+Firmware should resume only when the recovery conditions are established.
+A failed retired store is reported asynchronously and its value may need to be
+reconstructed by software before resuming.
 
 Errors found while reading a dirty line for writeback generate a RERI event. Uncorrectable words are written as zeros with their tags cleared.
 
@@ -190,9 +210,14 @@ Its configuration error output is not connected at the top level.
 - Stores, AMOs and page-table walks do not report uncorrectable errors.
 - A directory error in a dirty line loses its data; for a tag-cache leaf line, the older copy in memory can bring back a cleared tag.
 - I$ and tag-cache errors are not counted in a CSR, and there is no error interrupt; the SoC must watch the error signals.
-- A permanent correctable fault livelocks the request.
+- The tag controller uses a separate HPDcache dependency and can still livelock on a permanent fault.
 
 ## Testing
+- `verif/tests/custom/reri/reri_stuck_bit.S` checks that a persistent D$ data bit
+  fault raises `HARDWARE_ERROR` with the RERI cache-data code. It then flushes,
+  disables the D-cache and verifies that both the affected and an unrelated
+  dirty line can be read uncached. The test requires forcing the SRAM bit low
+  continuously as described in the source.
 - `verif/regress/ecc-fault-inj.sh` runs a riscv-tests benchmark (qsort by default) on the Verilator test harness with random single- and double-bit faults injected into the cache SRAMs (`HPDCACHE_FAULT_INJ`).
   It checks the error signals and the `CSR_DCACHE` counters against each other, that single faults and I$ faults are recovered, and that uncorrectable D$ and tag-cache faults end in `HARDWARE_ERROR`.
 - The HPDcache testbench (`core/cache_subsystem/hpdcache/rtl/tb`) tests the caches on their own, with fault injection (`CONF_HPDCACHE_TEST_FAULT_INJ`).
