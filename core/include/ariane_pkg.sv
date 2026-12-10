@@ -29,6 +29,15 @@
 /// moved out to favour a fully parameterizable core.
 package ariane_pkg;
 
+  typedef struct packed {
+    logic valid;
+    logic multiple;
+    logic addr_valid;
+    logic [63:0] paddr;
+    logic [7:0] error_code;
+    logic [2:0] transaction_type;
+  } ras_event_t;
+
   localparam XLEN = cva6_config_pkg::CVA6ConfigXlen;
   localparam CheriPresent = cva6_config_pkg::CVA6ConfigRVY;
   localparam CLEN = CheriPresent ? 2 * XLEN : XLEN;

@@ -161,7 +161,7 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     .AXI_DATA_WIDTH ( AXI_DATA_WIDTH               ),
     .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave ),
     .AXI_USER_WIDTH ( AXI_USER_WIDTH               )
-  ) master[ariane_soc::NB_PERIPHERALS-1:0]();
+  ) master[ariane_soc::Reri:0]();
 
   rstgen i_rstgen_main (
     .clk_i        ( clk_i                ),
@@ -630,7 +630,7 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
   // AXI Xbar
   // ---------------
 
-  axi_pkg::xbar_rule_64_t [ariane_soc::NB_PERIPHERALS-1:0] addr_map;
+  axi_pkg::xbar_rule_64_t [ariane_soc::Reri:0] addr_map;
 
   assign addr_map = '{
     '{ idx: ariane_soc::Debug,    start_addr: ariane_soc::DebugBase,    end_addr: ariane_soc::DebugBase + ariane_soc::DebugLength       },
@@ -639,6 +639,7 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     '{ idx: ariane_soc::PLIC,     start_addr: ariane_soc::PLICBase,     end_addr: ariane_soc::PLICBase + ariane_soc::PLICLength         },
     '{ idx: ariane_soc::UART,     start_addr: ariane_soc::UARTBase,     end_addr: ariane_soc::UARTBase + ariane_soc::UARTLength         },
     '{ idx: ariane_soc::Timer,    start_addr: ariane_soc::TimerBase,    end_addr: ariane_soc::TimerBase + ariane_soc::TimerLength       },
+    '{ idx: ariane_soc::Reri,     start_addr: ariane_soc::ReriBase,     end_addr: ariane_soc::ReriBase + ariane_soc::ReriLength },
     '{ idx: ariane_soc::TagCfg,   start_addr: ariane_soc::TagCfgBase,   end_addr: ariane_soc::TagCfgBase + ariane_soc::TagCfgLength     },
     '{ idx: ariane_soc::SPI,      start_addr: ariane_soc::SPIBase,      end_addr: ariane_soc::SPIBase + ariane_soc::SPILength           },
     '{ idx: ariane_soc::Ethernet, start_addr: ariane_soc::EthernetBase, end_addr: ariane_soc::EthernetBase + ariane_soc::EthernetLength },
@@ -648,7 +649,7 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
 
   localparam axi_pkg::xbar_cfg_t AXI_XBAR_CFG = '{
     NoSlvPorts: unsigned'(ariane_soc::NrSlaves),
-    NoMstPorts: unsigned'(ariane_soc::NB_PERIPHERALS),
+    NoMstPorts: unsigned'(ariane_soc::NB_PERIPHERALS + 1),
     MaxMstTrans: unsigned'(1), // Probably requires update
     MaxSlvTrans: unsigned'(1), // Probably requires update
     FallThrough: 1'b0,
@@ -658,7 +659,7 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     UniqueIds: 1'b0,
     AxiAddrWidth: unsigned'(AXI_ADDRESS_WIDTH),
     AxiDataWidth: unsigned'(AXI_DATA_WIDTH),
-    NoAddrRules: unsigned'(ariane_soc::NB_PERIPHERALS)
+    NoAddrRules: unsigned'(ariane_soc::NB_PERIPHERALS + 1)
   };
 
   axi_xbar_intf #(
@@ -775,8 +776,30 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     boot_cap.hperms.int_mode = CVA6Cfg.RVFI_DII ? 1'b0 : 1'b1;
   end
 
+  localparam bit ReriEn = CVA6Cfg.XLEN == 64 && CVA6Cfg.DcacheEccEnable;
+  logic ras_irq;
+  ariane_pkg::ras_event_t ras_event;
+  ariane_axi_soc::req_slv_t reri_req;
+  ariane_axi_soc::resp_slv_t reri_rsp;
+  `AXI_ASSIGN_TO_REQ(reri_req, master[ariane_soc::Reri])
+  `AXI_ASSIGN_FROM_RESP(master[ariane_soc::Reri], reri_rsp)
+
+  cva6_reri #(
+      .Enabled   (ReriEn),
+      .axi_req_t (ariane_axi_soc::req_slv_t),
+      .axi_rsp_t (ariane_axi_soc::resp_slv_t)
+  ) i_reri (
+      .clk_i      (clk_i),
+      .rst_ni     (ndmreset_n),
+      .event_i    (ras_event),
+      .axi_req_i  (reri_req),
+      .axi_rsp_o  (reri_rsp),
+      .irq_o      (ras_irq)
+  );
+
   ariane #(
     .CVA6Cfg              ( CVA6Cfg             ),
+      .RasIrqEn ( ReriEn ),
     .rvfi_probes_instr_t  ( rvfi_probes_instr_t ),
     .rvfi_probes_csr_t    ( rvfi_probes_csr_t   ),
     .rvfi_probes_t        ( rvfi_probes_t       ),
@@ -790,6 +813,8 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     .irq_i                ( irqs                ),
     .ipi_i                ( ipi                 ),
     .time_irq_i           ( timer_irq           ),
+      .ras_irq_i ( ras_irq ),
+      .ras_event_o ( ras_event ),
     .rvfi_probes_o        ( rvfi_probes         ),
 // Disable Debug when simulating with Spike
 `ifdef SPIKE_TANDEM

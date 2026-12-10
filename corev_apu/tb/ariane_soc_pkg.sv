@@ -36,6 +36,10 @@ package ariane_soc;
   } axi_slaves_t;
 
   localparam NB_PERIPHERALS = TagCfg + 1;
+  // The simulation and Xilinx tops append the RERI bank to their crossbars.
+  localparam int unsigned Reri = NB_PERIPHERALS;
+  localparam logic [63:0] ReriBase = 64'h1900_1000;
+  localparam logic [63:0] ReriLength = 64'h1000;
 
   localparam logic[63:0] DebugLength    = 64'h1000;
   localparam logic[63:0] ROMLength      = 64'h10000;

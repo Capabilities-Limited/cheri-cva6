@@ -259,7 +259,7 @@ AXI_BUS #(
     .AXI_DATA_WIDTH ( AxiDataWidth     ),
     .AXI_ID_WIDTH   ( AxiIdWidthSlaves ),
     .AXI_USER_WIDTH ( AxiUserWidth     )
-) master[ariane_soc::NB_PERIPHERALS-1:0]();
+) master[ariane_soc::Reri:0]();
 
 AXI_BUS #(
     .AXI_ADDR_WIDTH ( CVA6Cfg.XLEN      ),
@@ -343,9 +343,10 @@ assign rst = ddr_sync_reset;
 // AXI Xbar
 // ---------------
 
-axi_pkg::xbar_rule_64_t [ariane_soc::NB_PERIPHERALS-1:0] addr_map;
+axi_pkg::xbar_rule_64_t [ariane_soc::Reri:0] addr_map;
 
 assign addr_map = '{
+  '{ idx: ariane_soc::Reri,     start_addr: ariane_soc::ReriBase,     end_addr: ariane_soc::ReriBase + ariane_soc::ReriLength },
   '{ idx: ariane_soc::TagCfg,   start_addr: ariane_soc::TagCfgBase,   end_addr: ariane_soc::TagCfgBase + ariane_soc::TagCfgLength     },
   '{ idx: ariane_soc::Debug,    start_addr: ariane_soc::DebugBase,    end_addr: ariane_soc::DebugBase + ariane_soc::DebugLength       },
   '{ idx: ariane_soc::ROM,      start_addr: ariane_soc::ROMBase,      end_addr: ariane_soc::ROMBase + ariane_soc::ROMLength           },
@@ -361,7 +362,7 @@ assign addr_map = '{
 
 localparam axi_pkg::xbar_cfg_t AXI_XBAR_CFG = '{
   NoSlvPorts:         ariane_soc::NrSlaves,
-  NoMstPorts:         ariane_soc::NB_PERIPHERALS,
+  NoMstPorts:         ariane_soc::NB_PERIPHERALS + 1,
   MaxMstTrans:        1, // Probably requires update
   MaxSlvTrans:        1, // Probably requires update
   FallThrough:        1'b0,
@@ -371,7 +372,7 @@ localparam axi_pkg::xbar_cfg_t AXI_XBAR_CFG = '{
   UniqueIds:          1'b0,
   AxiAddrWidth:       AxiAddrWidth,
   AxiDataWidth:       AxiDataWidth,
-  NoAddrRules:        ariane_soc::NB_PERIPHERALS
+  NoAddrRules:        ariane_soc::NB_PERIPHERALS + 1
 };
 
 axi_xbar_intf #(
@@ -788,8 +789,30 @@ cva6_cheri_pkg::cap_reg_t boot_cap;
     boot_cap.hperms.int_mode = 1'b1;
   end
 
+localparam bit ReriEn = CVA6Cfg.XLEN == 64 && CVA6Cfg.DcacheEccEnable;
+logic ras_irq;
+ariane_pkg::ras_event_t ras_event;
+ariane_axi_soc::req_slv_t reri_req;
+ariane_axi_soc::resp_slv_t reri_rsp;
+`AXI_ASSIGN_TO_REQ(reri_req, master[ariane_soc::Reri])
+`AXI_ASSIGN_FROM_RESP(master[ariane_soc::Reri], reri_rsp)
+
+cva6_reri #(
+    .Enabled   (ReriEn),
+    .axi_req_t (ariane_axi_soc::req_slv_t),
+    .axi_rsp_t (ariane_axi_soc::resp_slv_t)
+) i_reri (
+    .clk_i      (clk),
+    .rst_ni     (ndmreset_n),
+    .event_i    (ras_event),
+    .axi_req_i  (reri_req),
+    .axi_rsp_o  (reri_rsp),
+    .irq_o      (ras_irq)
+);
+
 ariane #(
     .CVA6Cfg ( CVA6Cfg ),
+    .RasIrqEn ( ReriEn ),
     .rvfi_probes_instr_t ( rvfi_probes_instr_t ),
     .rvfi_probes_csr_t ( rvfi_probes_csr_t ),
     .rvfi_probes_t ( rvfi_probes_t )
@@ -801,6 +824,8 @@ ariane #(
     .irq_i        ( irq                 ),
     .ipi_i        ( ipi                 ),
     .time_irq_i   ( timer_irq           ),
+    .ras_irq_i ( ras_irq ),
+    .ras_event_o ( ras_event ),
     .rvfi_probes_o( rvfi_probes         ),
     .debug_req_i  ( debug_req_irq       ),
     .noc_req_o    ( axi_ariane_req      ),
