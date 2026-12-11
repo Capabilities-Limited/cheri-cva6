@@ -704,6 +704,12 @@ module load_unit
   ///////////////////////////////////////////////////////
 
   //pragma translate_off
+  // A data cache error and an address translation exception retiring in the same cycle: the
+  // HARDWARE_ERROR cause and tval of the returned load replace those of the translation.
+  ld_data_error_vs_mmu_ex :
+  assert property (@(posedge clk_i) disable iff (~rst_ni)
+      !(ld_data_error && ex_i.valid && (state_q == SEND_TAG)))
+  else $warning("Load data cache error and address translation exception in the same cycle");
   initial
     assert (CVA6Cfg.DcacheIdWidth >= REQ_ID_BITS)
     else $fatal(1, "DcacheIdWidth parameter is not wide enough to encode pending loads");
