@@ -21,7 +21,7 @@ pipeline {
         }
         stage('Build') {
             steps {
-                sh 'git submodule update --init --recursive'
+                sh 'git submodule update --init --recursive --force'
                 sh '''
                       # Vivado's settings64.sh uses source not .
                       if ! command -v source >/dev/null 2>&1; then
