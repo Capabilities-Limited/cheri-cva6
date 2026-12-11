@@ -587,7 +587,7 @@ module load_unit
   // ---------------
   // Sign Extend
   // ---------------
-  logic [  CVA6Cfg.CLEN:0] data;
+  logic [CVA6Cfg.CLEN:0] data;
   logic [CVA6Cfg.CLEN-1:0] shifted_data_wide;
   logic [CVA6Cfg.XLEN-1:0] shifted_data;
 
