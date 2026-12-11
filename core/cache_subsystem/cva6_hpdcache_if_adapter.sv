@@ -72,6 +72,16 @@ module cva6_hpdcache_if_adapter
 
   logic hpdcache_req_is_uncacheable;
   hpdcache_req_t hpdcache_req;
+
+  //  RERI error code of a response error
+  function automatic logic [7:0] ras_error_code(hpdcache_pkg::hpdcache_rsp_error_e kind);
+    case (kind)
+      hpdcache_pkg::HPDCACHE_RSP_ERR_DATA_ECC:   return ariane_pkg::RasEcCacheData;
+      hpdcache_pkg::HPDCACHE_RSP_ERR_DIR_ECC:    return ariane_pkg::RasEcCacheDirectory;
+      hpdcache_pkg::HPDCACHE_RSP_ERR_DOWNSTREAM: return ariane_pkg::RasEcInterconnect;
+      default:                                   return ariane_pkg::RasEcUnspecified;
+    endcase
+  endfunction
   //  }}}
 
   //  Request forwarding
@@ -119,17 +129,7 @@ module cva6_hpdcache_if_adapter
       assign cva6_req_o.data_rid = hpdcache_rsp_i.tid;
       assign cva6_req_o.data_error = hpdcache_rsp_i.error;
       assign cva6_req_o.data_error_addr_valid = hpdcache_rsp_error_addr_valid_i;
-      always_comb begin
-        case (hpdcache_rsp_error_kind_i)
-          hpdcache_pkg::HPDCACHE_RSP_ERR_DATA_ECC:
-            cva6_req_o.data_error_code = ariane_pkg::RasEcCacheData;
-          hpdcache_pkg::HPDCACHE_RSP_ERR_DIR_ECC:
-            cva6_req_o.data_error_code = ariane_pkg::RasEcCacheDirectory;
-          hpdcache_pkg::HPDCACHE_RSP_ERR_DOWNSTREAM:
-            cva6_req_o.data_error_code = ariane_pkg::RasEcInterconnect;
-          default: cva6_req_o.data_error_code = ariane_pkg::RasEcUnspecified;
-        endcase
-      end
+      assign cva6_req_o.data_error_code = ras_error_code(hpdcache_rsp_error_kind_i);
       assign cva6_req_o.data_gnt = hpdcache_req_ready_i;
 
       //  Assertions
@@ -418,6 +418,8 @@ module cva6_hpdcache_if_adapter
       assign cva6_amo_resp.result = amo_resp;
       assign cva6_amo_resp.cap_vld = amo_resp_cap_vld;
       assign cva6_amo_resp.error = hpdcache_rsp_i.error;
+      assign cva6_amo_resp.error_code = ras_error_code(hpdcache_rsp_error_kind_i);
+      assign cva6_amo_resp.error_addr_valid = hpdcache_rsp_error_addr_valid_i;
       assign cva6_amo_resp.addr = cva6_amo_req_i.operand_a;
       //  }}}
 

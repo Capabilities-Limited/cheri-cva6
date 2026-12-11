@@ -234,8 +234,9 @@ module cva6_hpdcache_wrapper
 
         .hpdcache_rsp_valid_i(dcache_rsp_valid[NumPorts-1]),
         .hpdcache_rsp_i      (dcache_rsp[NumPorts-1]),
-        .hpdcache_rsp_error_kind_i(hpdcache_pkg::HPDCACHE_RSP_ERR_UNSPEC),
-        .hpdcache_rsp_error_addr_valid_i(1'b0)
+        //  error class of AMO responses (store responses do not report errors)
+        .hpdcache_rsp_error_kind_i(rsp_error_kind),
+        .hpdcache_rsp_error_addr_valid_i(rsp_error_addr_valid)
     );
   endgenerate
 

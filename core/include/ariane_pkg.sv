@@ -810,8 +810,9 @@ package ariane_pkg;
     logic            cap_vld;
     // the access failed (bus error or uncorrectable ECC error): result is not valid
     logic            error;
-    // physical address of the access (operand_a of the request), for error reporting: the
-    // address to log in a RAS error record (RERI addr_info, address type SPA)
+    logic [7:0]      error_code;        // RERI error code of the failure
+    logic            error_addr_valid;  // addr identifies the failed access
+    // physical address of the access (operand_a of the request), for the RERI record
     logic [63:0]     addr;
   } amo_resp_t;
 

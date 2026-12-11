@@ -60,7 +60,7 @@ If a D$ user row has an uncorrectable error, all capability tags in that row rea
 How the error reaches the core (D$):
 - **Loads:** exception cause 19 (`HARDWARE_ERROR`), with `tval` set to the load address.
 - **Stores:** no synchronous exception. A failed retired store is dropped, and the RV64 ECC SoC records the asynchronous failure in its RERI bank.
-- **LR, SC and AMOs:** exception cause 19 (`HARDWARE_ERROR`), with `tval` 0; the AMO does not update memory and `rd` is not written. The same happens when the access gets an AXI error (`SLVERR` or `DECERR`). The physical address of the access travels with the response (`amo_resp_t.addr`) for a future RAS error record (RERI `addr_info`), but is not reported yet.
+- **LR, SC and AMOs:** exception cause 19 (`HARDWARE_ERROR`), with `tval` 0; the AMO does not update memory and `rd` is not written. The same happens when the access gets an AXI error (`SLVERR` or `DECERR`). The RERI record holds the physical address of the access.
 - **Page-table walks:** the walk stops without updating the TLB and raises an access fault of the original access type (cause 1, 5 or 7), as when the PTE access fails a PMP check. The same happens when the PTE read gets an AXI error (`SLVERR` or `DECERR`).
 
 The I$ raises an instruction access fault for a bus error or if its ECC recovery
@@ -108,8 +108,9 @@ write `0x81` to `control_0` and enable `mie[43]` and `mstatus.MIE`. The
 interrupt remains pending until software acknowledges the record. It is
 delivered to M-mode with interrupt cause 43 and cannot be delegated. A
 second UEC of the same priority retains the first record, sets MO and clears
-RDIP. A committed `HARDWARE_ERROR` load exception records a UEC at PRI 1
-and transaction type 4 (explicit read). It can replace an asynchronous
+RDIP. A committed `HARDWARE_ERROR` exception records a UEC at PRI 1: a load
+or LR with transaction type 4 (explicit read), an SC or AMO with transaction
+type 5 (explicit write). It can replace an asynchronous
 record at PRI 0, preserving any already-pending interrupt. A synchronous
 record by itself does not raise interrupt 43. Write
 `0x0003_0000_0000_0081` to acknowledge with SRDP and SINV while keeping
@@ -131,7 +132,9 @@ The bank records the following error codes in `status_0.ec`:
 HPDCache sends the load error class alongside the response. CVA6 carries it
 with the load exception through the scoreboard and records it when the trap
 commits. A synchronous record can report the faulting virtual address if it
-identifies the affected access. Directory faults and ECC faults in a
+identifies the affected access. An LR, SC or AMO carries its error class in
+the AMO response instead, and its record reports the physical address of the
+access (AIT 1), since its `tval` is 0. Directory faults and ECC faults in a
 different way of the indexed set omit the address. The downstream AXI
 response does not identify whether the original error came from the tag
 controller, memory, or another target, so EC 15 identifies the boundary at
@@ -207,8 +210,7 @@ The tag controller has no ECC counter, status bit or interrupt; its only report 
 Its configuration error output is not connected at the top level.
 
 ## Known gaps
-- Stores do not report uncorrectable errors.
-- No error address is logged: loads report the virtual address in `tval`, AMOs report none.
+- Stores do not raise an exception for uncorrectable errors; only the RERI bank records them, asynchronously.
 - A directory error in a dirty line loses its data; for a tag-cache leaf line, the older copy in memory can bring back a cleared tag.
 - I$ and tag-cache errors are not counted in a CSR, and there is no error interrupt; the SoC must watch the error signals.
 - The tag controller uses a separate HPDcache dependency and can still livelock on a permanent fault.

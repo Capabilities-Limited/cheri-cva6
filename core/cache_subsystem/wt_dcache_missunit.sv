@@ -380,6 +380,8 @@ module wt_dcache_missunit
     end
     assign amo_resp_o.cap_vld = (amo_req_i.size == 3'b100) ? mem_rtrn_i.user : 1'b0;
     assign amo_resp_o.error = 1'b0;
+    assign amo_resp_o.error_code = '0;
+    assign amo_resp_o.error_addr_valid = 1'b0;
     assign amo_resp_o.addr = amo_req_i.operand_a;
     assign amo_req_d = amo_req_i.req;
   end

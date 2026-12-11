@@ -661,6 +661,11 @@ module cva6
   assign dcache_ecc_cor_err_o = dcache_dat_cor_err_csr | dcache_dir_cor_err_csr;
   assign dcache_ecc_unc_err_o = dcache_dat_unc_err_csr | dcache_dir_unc_err_csr;
 
+  // An LR, SC or AMO that failed in the data cache traps in the cycle of its response (see
+  // commit_stage.sv): its record holds the physical address from the response, as tval is 0.
+  logic amo_hw_error, amo_hw_error_is_lr;
+  logic [63:0] amo_hw_error_addr;
+
   // The scoreboard carries the reason with the exception. A speculative or
   // squashed response must never be reported as an architectural trap.
   always_comb begin
@@ -678,6 +683,12 @@ module cva6
                       ariane_pkg::RasEcUnspecified : ex_commit.hw_error_code,
           transaction_type: 3'd4
       };
+      if (amo_hw_error) begin
+        ras_event_o.addr_virtual = 1'b0;
+        ras_event_o.address = amo_hw_error_addr;
+        // explicit read for an LR, explicit write for an SC or AMO
+        ras_event_o.transaction_type = amo_hw_error_is_lr ? 3'd4 : 3'd5;
+      end
     end
   end
   logic csr_write_fflags_commit_cs;
@@ -750,6 +761,9 @@ module cva6
 
   amo_req_t amo_req;
   amo_resp_t amo_resp;
+  assign amo_hw_error = CVA6Cfg.RVA && amo_resp.ack && amo_resp.error;
+  assign amo_hw_error_is_lr = amo_req.amo_op == AMO_LR;
+  assign amo_hw_error_addr = amo_resp.addr;
   logic sb_full;
 
   // ----------------

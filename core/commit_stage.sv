@@ -439,8 +439,8 @@ module commit_stage
       // ------------------------
       // LR/SC/AMO error
       // ------------------------
-      // tval is 0: the address is not known here as a virtual address. The physical address
-      // (amo_resp_i.addr) is meant to be logged in a RAS error record (RERI addr_info).
+      // tval is 0: the virtual address is not known here. The RERI record takes the physical
+      // address from amo_resp_i (see cva6.sv).
       if (amo_error) begin
         exception_o.valid = 1'b1;
         exception_o.cause = riscv::HARDWARE_ERROR;
@@ -448,6 +448,8 @@ module commit_stage
         exception_o.tval2 = '0;
         exception_o.tinst = '0;
         exception_o.gva   = 1'b0;
+        exception_o.hw_error_code = amo_resp_i.error_code;
+        exception_o.hw_error_addr_valid = amo_resp_i.error_addr_valid;
       end
       // ------------------------
       // Earlier Exceptions
