@@ -77,6 +77,8 @@ module csr_regfile
     output logic [CVA6Cfg.REGLEN-1:0] trap_vector_base_o,
     // Current privilege level the CPU is in - EX_STAGE
     output riscv::priv_lvl_t priv_lvl_o,
+    // Whether CHERI is enabled for the current privilege mode - ID_STAGE
+    output logic cheri_en_o,
     // Current virtualization mode state the CPU is in - EX_STAGE
     output logic v_o,
     // Imprecise FP exception from the accelerator (fcsr.fflags format) - ACC_DISPATCHER
@@ -321,17 +323,40 @@ module csr_regfile
   logic [CVA6Cfg.XLEN-1:0] icache_q, icache_d;
   logic [CVA6Cfg.XLEN-1:0] acc_cons_q, acc_cons_d;
 
-  // Dynamic CHERI enables: TODO currently hardwired to 1
-  logic mseccre;
-  assign mseccre = CVA6Cfg.CheriPresent;
-  logic menvcre;
-  assign menvcre = CVA6Cfg.CheriPresent;
-  logic senvcre;
-  assign senvcre = CVA6Cfg.CheriPresent;
-
   // Default data capability
   cap_reg_t ddc_d, ddc_q;
   logic [CVA6Cfg.REGLEN-1:0] utid_q, utid_d;
+
+  // Dynamic CHERI enables
+  logic allow_cheri_disable;
+  logic misa_y_en_q, misa_y_en_d;
+  logic menvcfg_y_en_q, menvcfg_y_en_d;
+  logic senvcfg_y_en_q, senvcfg_y_en_d;
+  always_comb begin
+    if (CVA6Cfg.CheriPresent) begin
+      unique case (priv_lvl_o)
+        riscv::PRIV_LVL_M: cheri_en_o = 1'b1;
+        riscv::PRIV_LVL_S: cheri_en_o = menvcfg_y_en_q;
+        riscv::PRIV_LVL_U: cheri_en_o = menvcfg_y_en_q && (CVA6Cfg.RVS ? senvcfg_y_en_q : 1'b1);
+        default: cheri_en_o = menvcfg_y_en_q;  // TODO hypervisor
+      endcase
+      if (!misa_y_en_q) cheri_en_o = 1'b0;
+      if (CVA6Cfg.DebugEn && debug_mode_q) cheri_en_o = 1'b1;
+    end else cheri_en_o = 1'b0;
+  end
+
+  function automatic logic is_root(cva6_cheri_pkg::cap_reg_t cap);
+    automatic logic [CVA6Cfg.CLEN:0] cap_mem;
+    automatic logic [CVA6Cfg.CLEN:0] cap_root;
+    cap_mem  = cap_reg_to_cap_mem(cap);
+    cap_root = cap_reg_to_cap_mem(REG_ROOT_CAP);
+    return cap_mem[CVA6Cfg.CLEN:CVA6Cfg.XLEN] == cap_root[CVA6Cfg.CLEN:CVA6Cfg.XLEN];
+  endfunction
+
+  always_comb begin
+    allow_cheri_disable = is_root(pcc) && is_root(mepc_q) && is_root(mtvec_q) && is_root(ddc_q);
+    if (CVA6Cfg.RVS) allow_cheri_disable &= is_root(sepc_q) && is_root(stvec_q);
+  end
 
   logic wfi_d, wfi_q;
 
@@ -377,25 +402,27 @@ module csr_regfile
       menvcfg[6]   = mcbcfe_q;
     end
     if (CVA6Cfg.CheriPresent) begin
-      menvcfg[9] = menvcre;
+      menvcfg[9] = menvcfg_y_en_q && misa_y_en_q;
     end
   end
 
-  localparam logic [CVA6Cfg.XLEN-1:0] IsaCode = (CVA6Cfg.XLEN'(CVA6Cfg.RVA) <<  0)                // A - Atomic Instructions extension
-  | (CVA6Cfg.XLEN'(CVA6Cfg.RVB) << 1)  // B - Bitmanip extension
-  | (CVA6Cfg.XLEN'(CVA6Cfg.RVC) << 2)  // C - Compressed extension
-  | (CVA6Cfg.XLEN'(CVA6Cfg.RVD) << 3)  // D - Double precision floating-point extension
-  | (CVA6Cfg.XLEN'(CVA6Cfg.RVF) << 5)  // F - Single precision floating-point extension
-  | (CVA6Cfg.XLEN'(CVA6Cfg.RVH) << 7)  // H - Hypervisor extension
-  | (CVA6Cfg.XLEN'(1) << 8)  // I - RV32I/64I/128I base ISA
-  | (CVA6Cfg.XLEN'(1) << 12)  // M - Integer Multiply/Divide extension
-  | (CVA6Cfg.XLEN'(0) << 13)  // N - User level interrupts supported
-  | (CVA6Cfg.XLEN'(CVA6Cfg.RVS) << 18)  // S - Supervisor mode implemented
-  | (CVA6Cfg.XLEN'(CVA6Cfg.RVU) << 20)  // U - User mode implemented
-  | (CVA6Cfg.XLEN'(CVA6Cfg.RVV) << 21)  // V - Vector extension
-  | (CVA6Cfg.XLEN'(CVA6Cfg.NSX) << 23)  // X - Non-standard extensions present
-  | (CVA6Cfg.XLEN'(CVA6Cfg.RVY) << 24)  // Y - CapabilitY extension present
-  | ((CVA6Cfg.XLEN == 64 ? 2 : 1) << CVA6Cfg.XLEN - 2);  // MXL
+  logic [CVA6Cfg.XLEN-1:0] IsaCode;
+
+  assign IsaCode = (CVA6Cfg.XLEN'(CVA6Cfg.RVA) << 0)  // A - Atomic Instructions extension
+      | (CVA6Cfg.XLEN'(CVA6Cfg.RVB) << 1)  // B - Bitmanip extension
+      | (CVA6Cfg.XLEN'(CVA6Cfg.RVC) << 2)  // C - Compressed extension
+      | (CVA6Cfg.XLEN'(CVA6Cfg.RVD) << 3)  // D - Double precision floating-point extension
+      | (CVA6Cfg.XLEN'(CVA6Cfg.RVF) << 5)  // F - Single precision floating-point extension
+      | (CVA6Cfg.XLEN'(CVA6Cfg.RVH) << 7)  // H - Hypervisor extension
+      | (CVA6Cfg.XLEN'(1) << 8)  // I - RV32I/64I/128I base ISA
+      | (CVA6Cfg.XLEN'(1) << 12)  // M - Integer Multiply/Divide extension
+      | (CVA6Cfg.XLEN'(0) << 13)  // N - User level interrupts supported
+      | (CVA6Cfg.XLEN'(CVA6Cfg.RVS) << 18)  // S - Supervisor mode implemented
+      | (CVA6Cfg.XLEN'(CVA6Cfg.RVU) << 20)  // U - User mode implemented
+      | (CVA6Cfg.XLEN'(CVA6Cfg.RVV) << 21)  // V - Vector extension
+      | (CVA6Cfg.XLEN'(CVA6Cfg.NSX) << 23)  // X - Non-standard extensions present
+      | (CVA6Cfg.XLEN'(misa_y_en_q) << 24)  // Y - CapabilitY extension present
+      | ((CVA6Cfg.XLEN == 64 ? 2 : 1) << CVA6Cfg.XLEN - 2);  // MXL
 
   assign pmpcfg_o = pmpcfg_q[(CVA6Cfg.NrPMPEntries>0?CVA6Cfg.NrPMPEntries-1 : 0):0];
   assign pmpaddr_o = pmpaddr_q[(CVA6Cfg.NrPMPEntries>0?CVA6Cfg.NrPMPEntries-1 : 0):0];
@@ -578,7 +605,7 @@ module csr_regfile
           csr_rdata = reg_to_x(vsscratch_q);
         end else read_access_exception = 1'b1;
         riscv::CSR_VSTID:
-        if (CVA6Cfg.RVH && CVA6Cfg.CheriPresent) begin
+        if (CVA6Cfg.RVH && CVA6Cfg.CheriPresent && cheri_en_o) begin
           if (csr_read_cap) begin
             csr_rcap = vstid_q;
             csr_rcap_null = 1'b0;
@@ -641,7 +668,7 @@ module csr_regfile
           csr_rdata = reg_to_x(sscratch_q);
         end else read_access_exception = 1'b1;
         riscv::CSR_STID:
-        if (CVA6Cfg.RVS && CVA6Cfg.CheriPresent) begin
+        if (CVA6Cfg.RVS && CVA6Cfg.CheriPresent && cheri_en_o) begin
           if (csr_read_cap) begin
             csr_rcap = stid_q;
             csr_rcap_null = 1'b0;
@@ -682,7 +709,7 @@ module csr_regfile
               csr_rdata[6]   = scbcfe_q;
             end
             if (CVA6Cfg.CheriPresent) begin
-              csr_rdata[9] = senvcre;
+              csr_rdata[9] = senvcfg_y_en_q & misa_y_en_q;
             end
           end else begin
             read_access_exception = 1'b1;
@@ -778,7 +805,7 @@ module csr_regfile
           csr_rdata = reg_to_x(mscratch_q);
         end
         riscv::CSR_MTID:
-        if (CVA6Cfg.CheriPresent) begin
+        if (CVA6Cfg.CheriPresent && cheri_en_o) begin
           if (csr_read_cap) begin
             csr_rcap = mtid_q;
             csr_rcap_null = 1'b0;
@@ -1134,7 +1161,7 @@ module csr_regfile
           end
         end
         riscv::CSR_DDC:
-        if (CVA6Cfg.CheriPresent) begin
+        if (CVA6Cfg.CheriPresent && cheri_en_o) begin
           if (csr_read_cap) begin
             csr_rcap = ddc_q;
             csr_rcap_null = 1'b0;
@@ -1142,7 +1169,7 @@ module csr_regfile
           csr_rdata = reg_to_x(ddc_q);
         end else read_access_exception = 1'b1;
         riscv::CSR_UTID:
-        if (CVA6Cfg.CheriPresent) begin
+        if (CVA6Cfg.CheriPresent && cheri_en_o) begin
           if (csr_read_cap) begin
             csr_rcap = utid_q;
             csr_rcap_null = 1'b0;
@@ -1333,6 +1360,10 @@ module csr_regfile
     mcbcfe_d               = mcbcfe_q;
     scbcfe_d               = scbcfe_q;
     hcbcfe_d               = hcbcfe_q;
+
+    misa_y_en_d            = misa_y_en_q;
+    menvcfg_y_en_d         = menvcfg_y_en_q;
+    senvcfg_y_en_d         = senvcfg_y_en_q;
 
     scontext_d             = scontext_q;
 
@@ -1593,7 +1624,7 @@ module csr_regfile
           end
         end else update_access_exception = 1'b1;
         riscv::CSR_VSTID:
-        if (CVA6Cfg.RVH && CVA6Cfg.CheriPresent) begin
+        if (CVA6Cfg.RVH && CVA6Cfg.CheriPresent && cheri_en_o) begin
           csr_wdata_legalised = csr_wdata;
           if (!csr_write_cap) csr_update_cap_prelegal = vstid_q;
           csr_update_allow_sealed = csr_write_cap;
@@ -1713,7 +1744,7 @@ module csr_regfile
           end
         end else update_access_exception = 1'b1;
         riscv::CSR_STID:
-        if (CVA6Cfg.RVS && CVA6Cfg.CheriPresent) begin
+        if (CVA6Cfg.RVS && CVA6Cfg.CheriPresent && cheri_en_o) begin
           csr_wdata_legalised = csr_wdata;
           if (!csr_write_cap) csr_update_cap_prelegal = stid_q;
           csr_update_allow_sealed = csr_write_cap;
@@ -1769,6 +1800,9 @@ module csr_regfile
                 default: scbie_d = scbie_q;
               endcase
               scbcfe_d = csr_wdata[6];
+            end
+            if (CVA6Cfg.CheriPresent) begin
+              senvcfg_y_en_d = misa_y_en_q && csr_wdata[9];
             end
           end else begin
             update_access_exception = 1'b1;
@@ -1952,7 +1986,11 @@ module csr_regfile
         end
         riscv::CSR_MSTATUSH: if (CVA6Cfg.XLEN != 32) update_access_exception = 1'b1;
         // MISA is WARL (Write Any Value, Reads Legal Value)
-        riscv::CSR_MISA: ;
+        riscv::CSR_MISA:
+        if (CVA6Cfg.CheriPresent) begin
+          misa_y_en_d = csr_wdata[24] | (misa_y_en_q && !allow_cheri_disable);
+          flush_o = 1'b1;
+        end
         // machine exception delegation register
         // 0 - 15 exceptions supported
         riscv::CSR_MEDELEG: begin
@@ -2064,7 +2102,7 @@ module csr_regfile
           end
         end
         riscv::CSR_MTID:
-        if (CVA6Cfg.CheriPresent) begin
+        if (CVA6Cfg.CheriPresent && cheri_en_o) begin
           csr_wdata_legalised = csr_wdata;
           if (!csr_write_cap) csr_update_cap_prelegal = mtid_q;
           csr_update_allow_sealed = csr_write_cap;
@@ -2120,6 +2158,9 @@ module csr_regfile
               default: mcbie_d = mcbie_q;
             endcase
             mcbcfe_d = csr_wdata[6];
+          end
+          if (CVA6Cfg.CheriPresent) begin
+            menvcfg_y_en_d = misa_y_en_q && csr_wdata[9];
           end
         end
         riscv::CSR_MENVCFGH: begin
@@ -2362,7 +2403,7 @@ module csr_regfile
           end
         end
         riscv::CSR_DDC: begin
-          if (CVA6Cfg.CheriPresent) begin
+          if (CVA6Cfg.CheriPresent && cheri_en_o) begin
             csr_wdata_legalised = csr_wdata;
             if (!csr_write_cap) csr_update_cap_prelegal = ddc_q;
             csr_update_allow_sealed = csr_write_cap;
@@ -2374,7 +2415,7 @@ module csr_regfile
           end
         end
         riscv::CSR_UTID:
-        if (CVA6Cfg.CheriPresent) begin
+        if (CVA6Cfg.CheriPresent && cheri_en_o) begin
           csr_wdata_legalised = csr_wdata;
           if (!csr_write_cap) csr_update_cap_prelegal = utid_q;
           csr_update_allow_sealed = csr_write_cap;
@@ -2840,10 +2881,10 @@ module csr_regfile
     csr_wdata = reg_to_x(csr_wdata_i);
     csr_we = 1'b1;
     csr_clen_only = csr_addr_i inside {riscv::CSR_DDC, riscv::CSR_DDDC, riscv::CSR_DROOTC, riscv::CSR_MTID, riscv::CSR_VSTID, riscv::CSR_STID, riscv::CSR_UTID};
-    csr_write_cap = (CVA6Cfg.CheriPresent && (!commit_instr_i.int_mode || csr_clen_only) && csr_op_i == CSR_WRITE && !csr_op_is_imm_i) ? 1'b1 : 1'b0;
+    csr_write_cap = (CVA6Cfg.CheriPresent && cheri_en_o && (!commit_instr_i.int_mode || csr_clen_only) && csr_op_i == CSR_WRITE && !csr_op_is_imm_i) ? 1'b1 : 1'b0;
     ;
     csr_read = 1'b1;
-    csr_read_cap = (CVA6Cfg.CheriPresent && (!commit_instr_i.int_mode || csr_clen_only)) ? 1'b1 : 1'b0;
+    csr_read_cap = (CVA6Cfg.CheriPresent && cheri_en_o && (!commit_instr_i.int_mode || csr_clen_only)) ? 1'b1 : 1'b0;
     mret = 1'b0;
     sret = 1'b0;
     dret = 1'b0;
@@ -3307,7 +3348,11 @@ module csr_regfile
       mcause_q <= {CVA6Cfg.XLEN{1'b0}};
       mcounteren_q <= {CVA6Cfg.XLEN{1'b0}};
       mscratch_q <= REG_NULL;
-      if (CVA6Cfg.CheriPresent) mtid_q <= REG_NULL;
+      if (CVA6Cfg.CheriPresent) begin
+        mtid_q <= REG_NULL;
+        misa_y_en_q <= 1'b1;
+        menvcfg_y_en_q <= CVA6Cfg.RVFI_DII ? 1'b1 : 1'b0;
+      end
       if (CVA6Cfg.TvalEn) mtval_q <= {CVA6Cfg.XLEN{1'b0}};
       mfiom_q         <= '0;
       dcache_q        <= {{CVA6Cfg.XLEN - 1{1'b0}}, 1'b1};
@@ -3327,7 +3372,10 @@ module csr_regfile
         stvec_q <= REG_ROOT;
         scounteren_q <= {CVA6Cfg.XLEN{1'b0}};
         sscratch_q <= REG_NULL;
-        if (CVA6Cfg.CheriPresent) stid_q <= REG_NULL;
+        if (CVA6Cfg.CheriPresent) begin
+          stid_q <= REG_NULL;
+          senvcfg_y_en_q <= CVA6Cfg.RVFI_DII ? 1'b1 : 1'b0;
+        end
         stval_q  <= {CVA6Cfg.XLEN{1'b0}};
         stval2_q <= {CVA6Cfg.XLEN{1'b0}};
         sfiom_q  <= '0;
@@ -3419,7 +3467,11 @@ module csr_regfile
       mcause_q         <= mcause_d;
       mcounteren_q     <= mcounteren_d;
       mscratch_q       <= mscratch_d;
-      if (CVA6Cfg.CheriPresent) mtid_q <= mtid_d;
+      if (CVA6Cfg.CheriPresent) begin
+        mtid_q <= mtid_d;
+        menvcfg_y_en_q <= menvcfg_y_en_d;
+        misa_y_en_q <= misa_y_en_d;
+      end
       if (CVA6Cfg.TvalEn) mtval_q <= mtval_d;
       mfiom_q         <= mfiom_d;
       dcache_q        <= dcache_d;
@@ -3440,7 +3492,10 @@ module csr_regfile
         sfiom_q      <= sfiom_d;
         scounteren_q <= scounteren_d;
         sscratch_q   <= sscratch_d;
-        if (CVA6Cfg.CheriPresent) stid_q <= stid_d;
+        if (CVA6Cfg.CheriPresent) begin
+          stid_q <= stid_d;
+          senvcfg_y_en_q <= senvcfg_y_en_d;
+        end
         if (CVA6Cfg.TvalEn) stval_q <= stval_d;
         satp_q <= satp_d;
         if (CVA6Cfg.RVZiCbom) begin

@@ -58,6 +58,8 @@ module id_stage #(
     output logic [CVA6Cfg.NrIssuePorts-1:0] rvfi_is_compressed_o,
     // Current privilege level - CSR_REGFILE
     input riscv::priv_lvl_t priv_lvl_i,
+    // Current CHERI enable - CSR_REGFILE
+    input logic cheri_en_i,
     // Current virtualization mode - CSR_REGFILE
     input logic v_i,
     // Floating point extension status - CSR_REGFILE
@@ -193,7 +195,7 @@ module id_stage #(
           .CVA6Cfg(CVA6Cfg)
       ) compressed_decoder_i (
           .instr_i         (fetch_entry_i[i].instruction),
-          .int_mode_i      ((CVA6Cfg.CheriPresent) ? int_mode_prev[i] : 1'b0),
+          .int_mode_i      ((CVA6Cfg.CheriPresent) ? (cheri_en_i ? int_mode_prev[i] : 1'b1) : 1'b0),
           .instr_o         (instruction_rvc[i]),
           .illegal_instr_o (is_illegal_rvc[i]),
           .is_compressed_o (is_compressed_rvc[i]),
@@ -364,6 +366,7 @@ module id_stage #(
         .branch_predict_i          (fetch_entry_i[i].branch_predict),
         .ex_i                      (fetch_entry_i[i].ex),
         .priv_lvl_i                (priv_lvl_i),
+        .cheri_en_i                (cheri_en_i),
         .v_i                       (v_i),
         .debug_mode_i              (debug_mode_i),
         .fs_i,

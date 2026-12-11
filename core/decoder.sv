@@ -66,6 +66,8 @@ module decoder
     input irq_ctrl_t irq_ctrl_i,
     // Current privilege level - CSR_REGFILE
     input riscv::priv_lvl_t priv_lvl_i,
+    // Current CHERI enable - CSR_REGFILE
+    input logic cheri_en_i,
     // Current virtualization mode - CSR_REGFILE
     input logic v_i,
     // Is debug mode - CSR_REGFILE
@@ -159,6 +161,8 @@ module decoder
   logic acc_illegal_instr;
   logic acc_is_control_flow_instr;
 
+  logic effective_int_mode;
+
   if (CVA6Cfg.EnableAccelerator) begin : gen_accel_decoder
     // This module is responsible for a light-weight decoding of accelerator instructions,
     // identifying them, but also whether they read/write scalar registers.
@@ -215,13 +219,14 @@ module decoder
       instruction_o.use_ddc  = 1'b0;
       instruction_o.int_mode = int_mode_i;
     end
-    int_mode_o = int_mode_i;
-    tinst      = '0;
-    ecall      = 1'b0;
-    ret        = 1'b0;
-    ebreak     = 1'b0;
-    check_fprm = 1'b0;
-    tinst      = 32'h0;
+    int_mode_o         = int_mode_i;
+    effective_int_mode = cheri_en_i ? int_mode_i : 1'b1;
+    tinst              = '0;
+    ecall              = 1'b0;
+    ret                = 1'b0;
+    ebreak             = 1'b0;
+    check_fprm         = 1'b0;
+    tinst              = 32'h0;
 
     if (~ex_i.valid) begin
       case (instr.rtype.opcode)
@@ -383,8 +388,8 @@ module decoder
                   instruction_o.rd = instr.itype.rd;
                 end
                 if (CVA6Cfg.CheriPresent) begin
-                  instruction_o.use_ddc = int_mode_i;
-                  if (!int_mode_i && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
+                  instruction_o.use_ddc = effective_int_mode;
+                  if (!effective_int_mode && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
                 end else begin
                   instruction_o.use_ddc = 1'b0;
                 end
@@ -519,8 +524,8 @@ module decoder
                 endcase
 
                 if (CVA6Cfg.CheriPresent) begin
-                  instruction_o.use_ddc = int_mode_i;
-                  if (!int_mode_i && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
+                  instruction_o.use_ddc = effective_int_mode;
+                  if (!effective_int_mode && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
                 end else begin
                   instruction_o.use_ddc = 1'b0;
                 end
@@ -1343,8 +1348,8 @@ module decoder
           instruction_o.rs1 = instr.stype.rs1;
           instruction_o.rs2 = instr.stype.rs2;
           if (CVA6Cfg.CheriPresent) begin
-            instruction_o.use_ddc = int_mode_i;
-            if (!int_mode_i && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
+            instruction_o.use_ddc = effective_int_mode;
+            if (!effective_int_mode && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
           end else begin
             instruction_o.use_ddc = 1'b0;
           end
@@ -1370,8 +1375,8 @@ module decoder
           instruction_o.rs1 = instr.itype.rs1;
           instruction_o.rd = instr.itype.rd;
           if (CVA6Cfg.CheriPresent) begin
-            instruction_o.use_ddc = int_mode_i;
-            if (!int_mode_i && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
+            instruction_o.use_ddc = effective_int_mode;
+            if (!effective_int_mode && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
           end else begin
             instruction_o.use_ddc = 1'b0;
           end
@@ -1406,8 +1411,8 @@ module decoder
             instruction_o.rs1 = instr.stype.rs1;
             instruction_o.rs2 = instr.stype.rs2;
             if (CVA6Cfg.CheriPresent) begin
-              instruction_o.use_ddc = int_mode_i;
-              if (!int_mode_i && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
+              instruction_o.use_ddc = effective_int_mode;
+              if (!effective_int_mode && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
             end else begin
               instruction_o.use_ddc = 1'b0;
             end
@@ -1442,8 +1447,8 @@ module decoder
             instruction_o.rs1 = instr.itype.rs1;
             instruction_o.rd = instr.itype.rd;
             if (CVA6Cfg.CheriPresent) begin
-              instruction_o.use_ddc = int_mode_i;
-              if (!int_mode_i && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
+              instruction_o.use_ddc = effective_int_mode;
+              if (!effective_int_mode && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
             end else begin
               instruction_o.use_ddc = 1'b0;
             end
@@ -1687,8 +1692,8 @@ module decoder
           instruction_o.rs2 = instr.atype.rs2;
           instruction_o.rd  = instr.atype.rd;
           if (CVA6Cfg.CheriPresent) begin
-            instruction_o.use_ddc = int_mode_i;
-            if (!int_mode_i && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
+            instruction_o.use_ddc = effective_int_mode;
+            if (!effective_int_mode && instruction_o.rs1 == 5'b0) illegal_instr = 1'b1;
           end else begin
             instruction_o.use_ddc = 1'b0;
           end
@@ -1796,7 +1801,7 @@ module decoder
           instruction_o.op  = ariane_pkg::JALR;
           instruction_o.rs1 = instr.itype.rs1;
           if (CVA6Cfg.CheriPresent) begin
-            instruction_o.op = int_mode_i ? ariane_pkg::JALR : ariane_pkg::CJALR;
+            instruction_o.op = effective_int_mode ? ariane_pkg::JALR : ariane_pkg::CJALR;
           end else begin
             instruction_o.op = ariane_pkg::JALR;
           end
@@ -1810,7 +1815,7 @@ module decoder
         riscv::OpcodeJal: begin
           instruction_o.fu = CTRL_FLOW;
           if (CVA6Cfg.CheriPresent) begin
-            instruction_o.op = int_mode_i ? ariane_pkg::JAL : ariane_pkg::CJAL;
+            instruction_o.op = effective_int_mode ? ariane_pkg::JAL : ariane_pkg::CJAL;
           end else begin
             instruction_o.op = ariane_pkg::JAL;
           end
@@ -1824,7 +1829,7 @@ module decoder
           imm_select           = UIMM;
           instruction_o.use_pc = 1'b1;
           instruction_o.rd     = instr.utype.rd;
-          if (CVA6Cfg.CheriPresent && !int_mode_i) begin
+          if (CVA6Cfg.CheriPresent && !effective_int_mode) begin
             instruction_o.fu = CLU;
             instruction_o.op = ariane_pkg::AUIPCC;
           end
@@ -1840,7 +1845,7 @@ module decoder
         // CHERI Instructions
         // --------------------------------
         riscv::OpcodeRVY: begin
-          if (CVA6Cfg.CheriPresent) begin
+          if (CVA6Cfg.CheriPresent && cheri_en_i) begin
             // 3 Op instructions
             unique case (instr.rtype.funct3)
               3'b0: begin
@@ -1939,30 +1944,30 @@ module decoder
                 imm_select = IIMM;
                 instruction_o.rs1 = instr.itype.rs1;
                 instruction_o.rd = instr.itype.rd;
-                instruction_o.use_ddc = int_mode_i;
+                instruction_o.use_ddc = effective_int_mode;
                 instruction_o.op = ariane_pkg::LY;
                 tinst = {17'b0, instr.itype.funct3, instr.itype.rd, instr.itype.opcode};
                 tinst[1] = is_compressed_i ? 1'b0 : 'b1;
-                if (instr.rtype.rs1 == 5'b0 && !int_mode_i) illegal_instr = 1'b1;
+                if (instr.rtype.rs1 == 5'b0 && !effective_int_mode) illegal_instr = 1'b1;
               end
               3'b010: begin  // SY
                 instruction_o.fu = STORE;
                 imm_select = SIMM;
                 instruction_o.rs1 = instr.stype.rs1;
                 instruction_o.rs2 = instr.stype.rs2;
-                instruction_o.use_ddc = int_mode_i;
+                instruction_o.use_ddc = effective_int_mode;
                 instruction_o.op = ariane_pkg::SY;
-                if (instr.rtype.rs1 == 5'b0 && !int_mode_i) illegal_instr = 1'b1;
+                if (instr.rtype.rs1 == 5'b0 && !effective_int_mode) illegal_instr = 1'b1;
               end
               3'b011: begin  // Cap AMO instructions
                 // we are going to use the load unit for AMOs
                 if (CVA6Cfg.RVA) begin
                   instruction_o.fu  = STORE;
                   instruction_o.rs1 = instr.atype.rs1;
-                  if (instruction_o.rs1 == 5'b0 && !int_mode_i) illegal_instr = 1'b1;
+                  if (instruction_o.rs1 == 5'b0 && !effective_int_mode) illegal_instr = 1'b1;
                   instruction_o.rs2 = instr.atype.rs2;
                   instruction_o.rd = instr.atype.rd;
-                  instruction_o.use_ddc = int_mode_i;
+                  instruction_o.use_ddc = effective_int_mode;
                   unique case (instr.instr[31:27])
                     5'b00001: instruction_o.op = ariane_pkg::AMO_SWAPY;
                     5'b00010: begin
@@ -1985,6 +1990,8 @@ module decoder
               end
               default illegal_instr = 1'b1;
             endcase
+          end else begin
+            illegal_instr = 1'b1;
           end
         end
         default: illegal_instr = 1'b1;
