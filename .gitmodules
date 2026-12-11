@@ -58,3 +58,6 @@
 [submodule "verif/tests/basic-rvy-tests"]
 	path = verif/tests/basic-rvy-tests
 	url = https://github.com/arichardson/basic-rvy-tests.git
+[submodule "vendor/pulp-platform/common_cells"]
+	path = vendor/pulp-platform/common_cells
+	url = https://github.com/pulp-platform/common_cells.git
