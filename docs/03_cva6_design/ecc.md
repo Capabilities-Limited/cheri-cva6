@@ -14,7 +14,7 @@ All three are HPDcache instances and rely on HPDCache ECC support.
 |---|---|
 | Directory (tag and state), every cache | One SECDED code per way's entry (e.g. 8 codes per set in an 8-way cache) |
 | D$ data | Hsiao SECDED (72,64) per 64-bit chunk; a 128-bit capability word is two codes |
-| D$ user bits (capability tags) | One SECDED code per tag bit |
+| D$ user bits (capability tags) | One SECDED code per cache line’s user row |
 | I$ data | Hsiao SECDED (72,64) per 64-bit word |
 | Tag-cache data (capability tags) | One Hsiao SECDED (72,64) code per 64-bit row of 64 one-bit tags |
 
@@ -52,7 +52,7 @@ The handling depends on where the error is and whether the line is dirty.
 | Data or user (capability tags) | Line invalidated and refetched; transparent. Counted as *correctable*. | Line written back with the bad words as **zero** and their tags cleared, then invalidated. The request gets an error. |
 | Directory | D$: the request gets an error; the line is invalidated. I$: invalidated and refetched; transparent. | The request gets an error; the line is invalidated **without write-back** (its dirty data is lost). |
 
-A capability tag that cannot be corrected always reads as 0, so a memory fault cannot create a tag.
+If a D$ user row has an uncorrectable error, all capability tags in that row read as zero. The row-level code cannot identify which tags were affected. On Xilinx, the user row uses distributed RAM so a masked write can merge the old codeword without adding a cache cycle.
 
 How the error reaches the core (D$):
 - **Loads:** exception cause 19 (`HARDWARE_ERROR`), with `tval` set to the load address.
