@@ -790,6 +790,11 @@ package ariane_pkg;
     logic            ack;      // response is valid
     logic [CLEN-1:0] result;   // sign-extended, result
     logic            cap_vld;
+    // the access failed (bus error or uncorrectable ECC error): result is not valid
+    logic            error;
+    // physical address of the access (operand_a of the request), for error reporting: the
+    // address to log in a RAS error record (RERI addr_info, address type SPA)
+    logic [63:0]     addr;
   } amo_resp_t;
 
   localparam RVFI = cva6_config_pkg::CVA6ConfigRvfiTrace;
