@@ -43,6 +43,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <vector>
+#include "../../tb_sram_access.h"
 
 //Exclude DII getters as they are defined in a verilator header for DPI
 #define exclude_dii_getters
@@ -342,9 +343,13 @@ done_processing:
       traces_count %= DII_ID_COUNT;
       current_test_dii_start = traces_count;
       // Clear memory
+#if (VERILATOR_VERSION_INTEGER >= 5000000)
+      tb_sram_clear(top->rootp);  // all the cuts of a memory wider than 64 bits
+#else
       for (int i = 0; i < (sizeof(MEM)/sizeof(MEM[0])); i++) {
           MEM[i] = 0;
       }
+#endif
     }
   }
 
