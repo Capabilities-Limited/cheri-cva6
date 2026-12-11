@@ -159,6 +159,9 @@ to service it. This implementation does not add an NMI or a recovery reset.
 behavior. `reri_irq.S` in the same directory is a standalone M-mode smoke test
 for WFI, interrupt cause, both MMIO access widths, and unmapped AXI writes
 and reads. The read test checks the error code from the hardware-error trap.
+`reri_amo.S` sends an LR and an AMO to the same unmapped address and checks
+that each traps with `HARDWARE_ERROR`, `tval` 0 and `rd` unchanged, and that
+the record holds the physical address with transaction type 4 (LR) or 5 (AMO).
 Build and run the smoke test with the normal RV64 ECC Verilator harness:
 
 ```sh
