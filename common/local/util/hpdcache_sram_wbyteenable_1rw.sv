@@ -40,6 +40,7 @@ if (ATOM_SIZE == 8 && NDATA*DATA_SIZE == 128) begin
         .ADDR_WIDTH(ADDR_SIZE),
         .DATA_DEPTH(DEPTH),
         .OUT_REGS  (0),
+        .HOLD_READ_ON_WRITE (1'b1),
         .SIM_INIT  (1)
     ) SyncSpRam_0 (
         .Clk_CI   (clk),
@@ -56,6 +57,7 @@ if (ATOM_SIZE == 8 && NDATA*DATA_SIZE == 128) begin
         .ADDR_WIDTH(ADDR_SIZE),
         .DATA_DEPTH(DEPTH),
         .OUT_REGS  (0),
+        .HOLD_READ_ON_WRITE (1'b1),
         .SIM_INIT  (1)
     ) SyncSpRam_1 (
         .Clk_CI   (clk),
@@ -75,6 +77,7 @@ end else if (ATOM_SIZE == 8 && NDATA*DATA_SIZE == 64) begin
       .ADDR_WIDTH(ADDR_SIZE),
       .DATA_DEPTH(DEPTH), // usually 2**ADDR_WIDTH, but can be lower
       .OUT_REGS  (0),
+      .HOLD_READ_ON_WRITE (1'b1),
       .SIM_INIT  (1)     // for simulation only, will not be synthesized
                                    // 0: no init, 1: zero init, 2: random init
                                    // note: on verilator, 2 is not supported. define the VERILATOR macro to work around.
@@ -93,6 +96,7 @@ end else if (ATOM_SIZE == 8 && NDATA*DATA_SIZE == 32) begin
       .ADDR_WIDTH(ADDR_SIZE),
       .DATA_DEPTH(DEPTH), // usually 2**ADDR_WIDTH, but can be lower
       .OUT_REGS  (0),
+      .HOLD_READ_ON_WRITE (1'b1),
       .SIM_INIT  (1)     // for simulation only, will not be synthesized
                                    // 0: no init, 1: zero init, 2: random init
                                    // note: on verilator, 2 is not supported. define the VERILATOR macro to work around.
@@ -115,8 +119,8 @@ end else if (ATOM_SIZE == NDATA*DATA_SIZE) begin
     )SyncSpRam_i(
       .Clk_CI   (clk),
       .Rst_RBI  (rst_n),
-      .CSel_SI  (cs),
-      .WrEn_SI  (we&wbyteenable),
+      .CSel_SI  (cs && (!we || (|wbyteenable))),
+      .WrEn_SI  (we),
       .Addr_DI  (addr),
       .WrData_DI(wdata),
       .RdData_DO(rdata)
@@ -142,6 +146,7 @@ end else if (ATOM_SIZE == 8 && ((NDATA*DATA_SIZE) % 8) == 0) begin
             .ADDR_WIDTH(ADDR_SIZE),
             .DATA_DEPTH(DEPTH),
             .OUT_REGS  (0),
+            .HOLD_READ_ON_WRITE (1'b1),
             .SIM_INIT  (1)
         ) SyncSpRam_i (
             .Clk_CI   (clk),
