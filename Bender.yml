@@ -190,6 +190,7 @@ sources:
       - core/cache_subsystem/hpdcache/rtl/src/common/hpdcache_prio_bin_encoder.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/hpdcache_sram.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/hpdcache_sram_wbyteenable.sv
+      - core/cache_subsystem/hpdcache/rtl/src/common/hpdcache_sram_watomenable.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/hpdcache_sram_wmask.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/hpdcache_regbank_wbyteenable_1rw.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/hpdcache_regbank_wmask_1rw.sv
@@ -237,7 +238,9 @@ sources:
       - core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_1rw.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_ecc_1rw.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_wbyteenable_1rw.sv
+      - core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_watomenable_1rw.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_wbyteenable_ecc_1rw.sv
+      - core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_watomenable_ecc_1rw.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_wmask_1rw.sv
       - core/cache_subsystem/hpdcache/rtl/src/common/macros/behav/hpdcache_sram_wmask_ecc_1rw.sv
 

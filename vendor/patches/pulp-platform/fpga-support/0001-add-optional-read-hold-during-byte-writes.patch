@@ -1,0 +1,68 @@
+diff --git a/rtl/SyncSpRamBeNx32.sv b/rtl/SyncSpRamBeNx32.sv
+index 9cfffa5c0..8a6208010 100644
+--- a/rtl/SyncSpRamBeNx32.sv
++++ b/rtl/SyncSpRamBeNx32.sv
+@@ -30,9 +30,10 @@ module SyncSpRamBeNx32
+   parameter ADDR_WIDTH = 10,
+   parameter DATA_DEPTH = 1024, // usually 2**ADDR_WIDTH, but can be lower
+   parameter OUT_REGS   = 0,    // set to 1 to enable outregs
+-  parameter SIM_INIT   = 0     // for simulation only, will not be synthesized
++  parameter SIM_INIT   = 0,    // for simulation only, will not be synthesized
+                                // 0: no init, 1: zero init, 2: random init, 3: deadbeef init
+                                // note: on verilator, 2 is not supported. define the VERILATOR macro to work around.
++  parameter bit HOLD_READ_ON_WRITE = 1'b0
+ )(
+   input  logic                  Clk_CI,
+   input  logic                  Rst_RBI,
+@@ -82,7 +83,7 @@ module SyncSpRamBeNx32
+           if(BEn_SI[2]) Mem_DP[Addr_DI][23:16] <= WrData_DI[23:16];
+           if(BEn_SI[3]) Mem_DP[Addr_DI][31:24] <= WrData_DI[31:24];
+         end
+-        RdData_DN <= Mem_DP[Addr_DI];
++        if (!HOLD_READ_ON_WRITE || !WrEn_SI) RdData_DN <= Mem_DP[Addr_DI];
+       end
+     end
+   `endif
+@@ -115,7 +116,7 @@ module SyncSpRamBeNx32
+           if(BEn_SI[2]) Mem_DP[Addr_DI][2] <= WrData_DI[23:16];
+           if(BEn_SI[3]) Mem_DP[Addr_DI][3] <= WrData_DI[31:24];
+         end
+-        RdData_DN <= Mem_DP[Addr_DI];
++        if (!HOLD_READ_ON_WRITE || !WrEn_SI) RdData_DN <= Mem_DP[Addr_DI];
+       end
+     end
+   `endif
+diff --git a/rtl/SyncSpRamBeNx64.sv b/rtl/SyncSpRamBeNx64.sv
+index ed1159813..bf7ddfe12 100644
+--- a/rtl/SyncSpRamBeNx64.sv
++++ b/rtl/SyncSpRamBeNx64.sv
+@@ -30,9 +30,10 @@ module SyncSpRamBeNx64
+   parameter ADDR_WIDTH = 10,
+   parameter DATA_DEPTH = 1024, // usually 2**ADDR_WIDTH, but can be lower
+   parameter OUT_REGS   = 0,    // set to 1 to enable outregs
+-  parameter SIM_INIT   = 0     // for simulation only, will not be synthesized
++  parameter SIM_INIT   = 0,    // for simulation only, will not be synthesized
+                                // 0: no init, 1: zero init, 2: random init, 3: deadbeef init
+                                // note: on verilator, 2 is not supported. define the VERILATOR macro to work around.
++  parameter bit HOLD_READ_ON_WRITE = 1'b0
+ )(
+   input  logic                  Clk_CI,
+   input  logic                  Rst_RBI,
+@@ -86,7 +87,7 @@ module SyncSpRamBeNx64
+           if(BEn_SI[6]) Mem_DP[Addr_DI][55:48] <= WrData_DI[55:48];
+           if(BEn_SI[7]) Mem_DP[Addr_DI][63:56] <= WrData_DI[63:56];
+         end
+-        RdData_DN <= Mem_DP[Addr_DI];
++        if (!HOLD_READ_ON_WRITE || !WrEn_SI) RdData_DN <= Mem_DP[Addr_DI];
+       end
+     end
+   `endif
+@@ -123,7 +124,7 @@ module SyncSpRamBeNx64
+           if(BEn_SI[6]) Mem_DP[Addr_DI][6] <= WrData_DI[55:48];
+           if(BEn_SI[7]) Mem_DP[Addr_DI][7] <= WrData_DI[63:56];
+         end
+-        RdData_DN <= Mem_DP[Addr_DI];
++        if (!HOLD_READ_ON_WRITE || !WrEn_SI) RdData_DN <= Mem_DP[Addr_DI];
+       end
+     end
+   `endif
