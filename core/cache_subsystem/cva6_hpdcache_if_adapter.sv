@@ -394,13 +394,15 @@ module cva6_hpdcache_if_adapter
       assign cva6_req_o.data_rdata = hpdcache_rsp_i.rdata;
       assign cva6_req_o.data_ruser = hpdcache_rsp_i.ruser;
       assign cva6_req_o.data_rid = hpdcache_rsp_i.tid;
-      //  errors are only reported to loads (as in upstream CVA6)
+      //  store errors are not reported (AMO errors are reported in cva6_amo_resp_o.error)
       assign cva6_req_o.data_error = 1'b0;
       assign cva6_req_o.data_gnt = hpdcache_req_ready_i;
 
       assign cva6_amo_resp.ack = hpdcache_rsp_valid_i && (hpdcache_rsp_i.tid == '1);
       assign cva6_amo_resp.result = amo_resp;
       assign cva6_amo_resp.cap_vld = amo_resp_cap_vld;
+      assign cva6_amo_resp.error = hpdcache_rsp_i.error;
+      assign cva6_amo_resp.addr = cva6_amo_req_i.operand_a;
       //  }}}
 
       always_ff @(posedge clk_i or negedge rst_ni) begin : amo_pending_ff
