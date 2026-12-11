@@ -99,10 +99,14 @@ As a result, the current mode can be kept in sync by inspecting the instruction 
 The decode stage module implements a system for tracking the current mode, even across changes within a dual-issue bundle.
 This also requires fix-ups on redirection of PCC, which required new signals into this stage which previously only went to the fetch stage, which previously exclusively owned the PC.
 
+With CHERI disabled dynamically by `cheri_en_i`, the mode is still tracked precisely, but not acted on.
+The compressed decoder and decoder act on an effective mode that is high when CHERI is disabled.
+
 ### Decoder
 The Decoder module (`decoder.sv`) in CVA6-CHERI has been extended with sensitivity to the `int_mode` bit and with support for RV64Y instructions.
 RV64I instructions that use addresses are sensitive to the `int_mode` bit, which is tracked in the parent decode module, and must choose between checking against DDC or the bounds of their operand.
 All new RVY instructions are added under the `OpcodeRVY` case in the decoder.
+This case is disabled when CHERI is dynamically disabled via `cheri_en_i`.
 In addition, the decoder has support for a new immediate format, `SCIMM`, used for the `YBNDSWI` instruction.
 
 ### Compressed Decoder
