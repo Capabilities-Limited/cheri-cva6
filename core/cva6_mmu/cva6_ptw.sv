@@ -97,6 +97,8 @@ module cva6_ptw
   // input registers
   logic data_rvalid_q;
   logic [CVA6Cfg.XLEN-1:0] data_rdata_q;
+  // the PTE read failed (bus error or uncorrectable ECC error): its data must not be used
+  logic data_error_q;
 
   pte_cva6_t pte;
   // register to perform context switch between stages
@@ -641,8 +643,10 @@ module cva6_ptw
             end
           end
 
-          // check if this access was actually allowed from a PMP perspective
-          if ((!allow_access && !CVA6Cfg.RVFI_DII) || (CVA6Cfg.RVFI_DII && !config_pkg::range_check(
+          // check if this access was actually allowed from a PMP perspective, and that the PTE
+          // read did not fail: both raise an access fault of the original access type
+          if (data_error_q || (!allow_access && !CVA6Cfg.RVFI_DII) ||
+              (CVA6Cfg.RVFI_DII && !config_pkg::range_check(
                   64'h8000_0000, 64'h000800000, ptw_pptr_q
               ))) begin
             shared_tlb_update_valid = 1'b0;
@@ -720,6 +724,7 @@ module cva6_ptw
       global_mapping_q  <= 1'b0;
       data_rdata_q      <= '0;
       data_rvalid_q     <= 1'b0;
+      data_error_q      <= 1'b0;
       if (CVA6Cfg.RVH) begin
         gpaddr_q          <= '0;
         gptw_pptr_q       <= '0;
@@ -742,6 +747,7 @@ module cva6_ptw
       global_mapping_q  <= global_mapping_n;
       data_rdata_q      <= shifted_rdata[CVA6Cfg.XLEN-1:0];
       data_rvalid_q     <= req_port_i.data_rvalid;
+      data_error_q      <= req_port_i.data_error;
       if (CVA6Cfg.RVH) begin
         gpaddr_q          <= gpaddr_n;
         gptw_pptr_q       <= gptw_pptr_n;
