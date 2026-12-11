@@ -69,7 +69,7 @@ module cva6_hpdcache_icache
     //  ECC error corrected (one-cycle pulse; directory and data ORed together). The I$ is
     //  read-only, so every line is clean and every error is recovered by refetching: the
     //  HPDcache reports uncorrectable errors here as corrected, and never as uncorrectable.
-    output logic         ecc_cor_err_o
+    output logic ecc_cor_err_o
 );
 
   //  HPDcache configuration
@@ -164,18 +164,18 @@ module cva6_hpdcache_icache
 
   //  HPDcache
   //  {{{
-  logic                 hpd_req_valid [1];
-  logic                 hpd_req_ready [1];
-  hpdcache_req_t        hpd_req       [1];
-  logic                 hpd_req_abort [1];
-  hpdcache_tag_t        hpd_req_tag   [1];
-  hpdcache_pkg::hpdcache_pma_t hpd_req_pma [1];
-  logic                 hpd_rsp_valid [1];
-  hpdcache_rsp_t        hpd_rsp       [1];
+  logic                        hpd_req_valid[1];
+  logic                        hpd_req_ready[1];
+  hpdcache_req_t               hpd_req      [1];
+  logic                        hpd_req_abort[1];
+  hpdcache_tag_t               hpd_req_tag  [1];
+  hpdcache_pkg::hpdcache_pma_t hpd_req_pma  [1];
+  logic                        hpd_rsp_valid[1];
+  hpdcache_rsp_t               hpd_rsp      [1];
 
-  logic                 mem_req_read_ready, mem_req_read_valid;
-  hpdcache_mem_req_t    mem_req_read;
-  logic                 mem_resp_read_ready, mem_resp_read_valid;
+  logic mem_req_read_ready, mem_req_read_valid;
+  hpdcache_mem_req_t mem_req_read;
+  logic mem_resp_read_ready, mem_resp_read_valid;
   hpdcache_mem_resp_r_t mem_resp_read;
 
   logic dir_cor_err, dat_cor_err;
@@ -378,13 +378,13 @@ module cva6_hpdcache_icache
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
-      pending_valid_q <= 1'b0;
-      pending_vaddr_q <= '0;
+      pending_valid_q  <= 1'b0;
+      pending_vaddr_q  <= '0;
       pending_dii_id_q <= '0;
     end else if (fresh_req && !fresh_sent) begin
       // A branch redirect can kill older fetches while offering its target.
-      pending_valid_q <= 1'b1;
-      pending_vaddr_q <= dreq_i.vaddr;
+      pending_valid_q  <= 1'b1;
+      pending_vaddr_q  <= dreq_i.vaddr;
       pending_dii_id_q <= dreq_i.dii_id;
     end else if (dreq_i.kill_s2 || flush_i || fresh_sent) begin
       pending_valid_q <= 1'b0;
@@ -392,10 +392,10 @@ module cva6_hpdcache_icache
   end
 
   //  response to the frontend
-  assign dreq_o.vaddr = vaddr_q;
+  assign dreq_o.vaddr  = vaddr_q;
   assign dreq_o.dii_id = dii_id_q;
-  assign dreq_o.data = CVA6Cfg.FETCH_WIDTH'(hpd_rsp[0].rdata);
-  assign dreq_o.user = '0;
+  assign dreq_o.data   = CVA6Cfg.FETCH_WIDTH'(hpd_rsp[0].rdata);
+  assign dreq_o.user   = '0;
 
   always_comb begin : p_fsm
     state_d = state_q;
@@ -471,9 +471,9 @@ module cva6_hpdcache_icache
             state_d = IDLE;
             accept_req = 1'b1;
           end else begin
-            miss_o = !lookup_paddr_nc;
+            miss_o   = !lookup_paddr_nc;
             killed_d = 1'b0;
-            state_d = WAIT_RSP;
+            state_d  = WAIT_RSP;
           end
         end
       end
@@ -500,7 +500,7 @@ module cva6_hpdcache_icache
           paddr_valid_d = 1'b1;
           if (!(dreq_i.spec && CVA6Cfg.NonIdemPotenceEn && lookup_addr_ni)) begin
             send_req = 1'b1;
-            reissue = 1'b1;
+            reissue  = 1'b1;
           end
         end
       end
@@ -513,7 +513,7 @@ module cva6_hpdcache_icache
           accept_req = 1'b1;
         end else begin
           send_req = 1'b1;
-          reissue = 1'b1;
+          reissue  = 1'b1;
         end
       end
 
@@ -563,7 +563,7 @@ module cva6_hpdcache_icache
     if (dreq_o.valid && rsp_valid && hpd_rsp[0].error && !dreq_o.ex.valid) begin
       dreq_o.ex.valid = 1'b1;
       dreq_o.ex.cause = riscv::INSTR_ACCESS_FAULT;
-      dreq_o.ex.tval = CVA6Cfg.XLEN'(vaddr_q);
+      dreq_o.ex.tval  = CVA6Cfg.XLEN'(vaddr_q);
     end
 
     //  accept a new request, unless the cache has to be flushed (or invalidated to be enabled)
@@ -575,14 +575,14 @@ module cva6_hpdcache_icache
     if (send_req) begin
       hpd_req_valid[0] = 1'b1;
       if (!reissue) begin
-        vaddr_d = next_vaddr;
+        vaddr_d  = next_vaddr;
         dii_id_d = next_dii_id;
       end
       tid_d = tid_q + 1;
       if (hpd_req_ready[0]) begin
         state_d = LOOKUP;
       end else begin
-        tid_d = tid_q;
+        tid_d   = tid_q;
         state_d = reissue ? REISSUE : IDLE;
       end
     end
@@ -617,7 +617,7 @@ module cva6_hpdcache_icache
   //  MemIdBase (in the memory request and response types of the cache subsystem)
   //  {{{
   assign mem_req_read_valid_o = mem_req_read_valid;
-  assign mem_req_read_ready = mem_req_read_ready_i;
+  assign mem_req_read_ready   = mem_req_read_ready_i;
 
   always_comb begin : mem_req_read_comb
     mem_req_read_o = '0;
@@ -630,7 +630,7 @@ module cva6_hpdcache_icache
     mem_req_read_o.mem_req_cacheable = mem_req_read.mem_req_cacheable;
   end
 
-  assign mem_resp_read_valid = mem_resp_read_valid_i;
+  assign mem_resp_read_valid   = mem_resp_read_valid_i;
   assign mem_resp_read_ready_o = mem_resp_read_ready;
 
   always_comb begin : mem_resp_read_comb
