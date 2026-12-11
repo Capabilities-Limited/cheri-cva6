@@ -58,7 +58,7 @@ How the error reaches the core (D$):
 - **Loads:** exception cause 19 (`HARDWARE_ERROR`), with `tval` set to the load address.
 - **Stores:** no exception. The store is **dropped silently**; only the CSR counter and `dcache_ecc_unc_err_o` record it.
 - **AMOs:** no exception; the AMO completes without updating memory.
-- **Page-table walks:** the error is ignored and the walker uses the returned data.
+- **Page-table walks:** the walk stops without updating the TLB and raises an access fault of the original access type (cause 1, 5 or 7), as when the PTE access fails a PMP check. The same happens when the PTE read gets an AXI error (`SLVERR` or `DECERR`).
 
 The I$ only raises instruction access faults for bus errors; ECC errors in the I$ are always recovered by refetching.
 
@@ -106,7 +106,7 @@ The tag controller has no ECC counter, status bit or interrupt; its only report 
 Its configuration error output is not connected at the top level.
 
 ## Known gaps
-- Stores, AMOs and page-table walks do not report uncorrectable errors.
+- Stores and AMOs do not report uncorrectable errors.
 - A directory error in a dirty line loses its data; for a tag-cache leaf line, the older copy in memory can bring back a cleared tag.
 - I$ and tag-cache errors are not counted in a CSR, and there is no error interrupt; the SoC must watch the error signals.
 - A permanent correctable fault livelocks the request.
