@@ -57,7 +57,7 @@ If a D$ user row has an uncorrectable error, all capability tags in that row rea
 How the error reaches the core (D$):
 - **Loads:** exception cause 19 (`HARDWARE_ERROR`), with `tval` set to the load address.
 - **Stores:** no exception. The store is **dropped silently**; only the CSR counter and `dcache_ecc_unc_err_o` record it.
-- **AMOs:** no exception; the AMO completes without updating memory.
+- **LR, SC and AMOs:** exception cause 19 (`HARDWARE_ERROR`), with `tval` 0; the AMO does not update memory and `rd` is not written. The same happens when the access gets an AXI error (`SLVERR` or `DECERR`). The physical address of the access travels with the response (`amo_resp_t.addr`) for a future RAS error record (RERI `addr_info`), but is not reported yet.
 - **Page-table walks:** the walk stops without updating the TLB and raises an access fault of the original access type (cause 1, 5 or 7), as when the PTE access fails a PMP check. The same happens when the PTE read gets an AXI error (`SLVERR` or `DECERR`).
 
 The I$ only raises instruction access faults for bus errors; ECC errors in the I$ are always recovered by refetching.
@@ -72,7 +72,7 @@ An access can fail because of a fault in data it did not ask for:
 
 Errors in clean ways only cause a replay.
 
-Stores and AMOs follow these rules but are dropped instead of failing.
+Stores follow these rules but are dropped instead of failing; AMOs follow them and fail like loads.
 Only partial ones (narrower than a 64-bit ECC word) read the data RAM.
 A full-word store or AMO checks only the directory, so data and tag errors never affect it, in any way.
 A full-word store that hits the bad word overwrites it with a fresh code, which repairs it.
@@ -106,7 +106,8 @@ The tag controller has no ECC counter, status bit or interrupt; its only report 
 Its configuration error output is not connected at the top level.
 
 ## Known gaps
-- Stores and AMOs do not report uncorrectable errors.
+- Stores do not report uncorrectable errors.
+- No error address is logged: loads report the virtual address in `tval`, AMOs report none.
 - A directory error in a dirty line loses its data; for a tag-cache leaf line, the older copy in memory can bring back a cleared tag.
 - I$ and tag-cache errors are not counted in a CSR, and there is no error interrupt; the SoC must watch the error signals.
 - A permanent correctable fault livelocks the request.
