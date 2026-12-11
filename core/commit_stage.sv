@@ -157,6 +157,10 @@ module commit_stage
   logic instr_0_is_amo;
   logic [CVA6Cfg.NrCommitPorts-1:0] commit_macro_ack;
   assign instr_0_is_amo = is_amo(commit_instr_i[0].op);
+  // The LR, SC or AMO at the head of the commit stage failed in the data cache (bus error or
+  // uncorrectable ECC error): it is not committed and raises a HARDWARE_ERROR exception instead.
+  logic amo_error;
+  assign amo_error = CVA6Cfg.RVA && instr_0_is_amo && amo_resp_i.ack && amo_resp_i.error;
   // -------------------
   // Commit Instruction
   // -------------------
@@ -332,6 +336,12 @@ module commit_stage
           flush_commit_o = amo_resp_i.ack;
           amo_valid_commit_o = 1'b1;
           we_gpr_o[0] = amo_resp_i.ack;
+          // failed: no commit, no register write and no commit flush (the exception flushes)
+          if (amo_error) begin
+            commit_ack_o[0] = 1'b0;
+            flush_commit_o  = 1'b0;
+            we_gpr_o[0]     = 1'b0;
+          end
         end
       end
     end
@@ -423,6 +433,19 @@ module commit_stage
           exception_o.tval2 = commit_instr_i[0].ex.tval2;
           exception_o.gva   = commit_instr_i[0].ex.gva;
         end
+      end
+      // ------------------------
+      // LR/SC/AMO error
+      // ------------------------
+      // tval is 0: the address is not known here as a virtual address. The physical address
+      // (amo_resp_i.addr) is meant to be logged in a RAS error record (RERI addr_info).
+      if (amo_error) begin
+        exception_o.valid = 1'b1;
+        exception_o.cause = riscv::HARDWARE_ERROR;
+        exception_o.tval  = '0;
+        exception_o.tval2 = '0;
+        exception_o.tinst = '0;
+        exception_o.gva   = 1'b0;
       end
       // ------------------------
       // Earlier Exceptions
