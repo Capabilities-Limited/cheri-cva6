@@ -163,6 +163,47 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     .AXI_USER_WIDTH ( AXI_USER_WIDTH               )
   ) master[ariane_soc::NB_PERIPHERALS-1:0]();
 
+  // The peripherals (CLINT, debug module, boot ROM, APB bridges) only support a 64-bit bus. With
+  // a wider core bus (CVA6Cfg.AxiDataWidth > AXI_DATA_WIDTH), the core and the debug module's
+  // system bus master go to a wide crossbar that serves the DRAM (behind the CHERI tag controller)
+  // at the full width, and sends everything else (including the tag controller configuration,
+  // which is 64-bit) through a data width converter to the 64-bit peripheral crossbar.
+  localparam int unsigned MemAxiDataWidth = CVA6Cfg.AxiDataWidth;
+  localparam bit          WideAxi         = (MemAxiDataWidth != AXI_DATA_WIDTH);
+  localparam int unsigned WideDramPort    = 0;
+  localparam int unsigned WidePeriphPort  = 1;
+
+  AXI_BUS #(
+    .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH       ),
+    .AXI_DATA_WIDTH ( MemAxiDataWidth         ),
+    .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidth ),
+    .AXI_USER_WIDTH ( AXI_USER_WIDTH          )
+  ) wide_slave[ariane_soc::NrSlaves-1:0]();
+
+  AXI_BUS #(
+    .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
+    .AXI_DATA_WIDTH ( MemAxiDataWidth              ),
+    .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave ),
+    .AXI_USER_WIDTH ( AXI_USER_WIDTH               )
+  ) wide_master[WidePeriphPort:0]();
+
+  // Single slave port of the 64-bit peripheral crossbar with a wide bus (the IDs already have the
+  // index of the wide crossbar's slave port)
+  AXI_BUS #(
+    .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
+    .AXI_DATA_WIDTH ( AXI_DATA_WIDTH               ),
+    .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave ),
+    .AXI_USER_WIDTH ( AXI_USER_WIDTH               )
+  ) periph_slave[0:0]();
+
+  // DRAM port of the crossbar (wide or 64-bit)
+  AXI_BUS #(
+    .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
+    .AXI_DATA_WIDTH ( MemAxiDataWidth              ),
+    .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave ),
+    .AXI_USER_WIDTH ( AXI_USER_WIDTH               )
+  ) dram_xbar();
+
   rstgen i_rstgen_main (
     .clk_i        ( clk_i                ),
     .rst_ni       ( rst_ni & (~ndmreset) ),
@@ -357,12 +398,36 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     .data_i     ( dm_slave_rdata            )
   );
 
-  `AXI_ASSIGN_FROM_REQ(slave[1], dm_axi_m_req)
-  `AXI_ASSIGN_TO_RESP(dm_axi_m_resp, slave[1])
+  if (WideAxi) begin : gen_dm_master_wide
+    `AXI_ASSIGN_FROM_REQ(wide_slave[1], dm_axi_m_req)
+    `AXI_ASSIGN_TO_RESP(dm_axi_m_resp, wide_slave[1])
+  end else begin : gen_dm_master
+    `AXI_ASSIGN_FROM_REQ(slave[1], dm_axi_m_req)
+    `AXI_ASSIGN_TO_RESP(dm_axi_m_resp, slave[1])
+  end
+
+  // The system bus accesses of the debug module are 64-bit: on a wider bus, they are placed in
+  // their lane of the bus word.
+  localparam int unsigned DmLanes = MemAxiDataWidth / 64;
+  localparam int unsigned DmLaneW = (DmLanes > 1) ? $clog2(DmLanes) : 1;
+  logic [DmLanes-1:0][63:0] dm_master_wdata_bus, dm_master_r_rdata_bus;
+  logic [DmLanes-1:0][7:0]  dm_master_be_bus;
+  logic [DmLaneW-1:0]       dm_master_lane_q;
+  always_comb begin : dm_master_lanes
+    dm_master_wdata_bus = {DmLanes{dm_master_wdata}};
+    dm_master_be_bus    = '0;
+    dm_master_be_bus[(DmLanes > 1) ? dm_master_add[3 +: DmLaneW] : 0] = dm_master_be;
+  end
+  always_ff @(posedge clk_i or negedge rst_ni) begin : dm_master_lane_ff
+    if (!rst_ni) dm_master_lane_q <= '0;
+    else if (dm_master_req && dm_master_gnt)
+      dm_master_lane_q <= (DmLanes > 1) ? dm_master_add[3 +: DmLaneW] : '0;
+  end
+  assign dm_master_r_rdata = dm_master_r_rdata_bus[(DmLanes > 1) ? dm_master_lane_q : 0];
 
   axi_adapter #(
     .CVA6Cfg               ( CVA6Cfg                   ),
-    .DATA_WIDTH            ( AXI_DATA_WIDTH            ),
+    .DATA_WIDTH            ( MemAxiDataWidth           ),
     .axi_req_t             ( ariane_axi::req_t         ),
     .axi_rsp_t             ( ariane_axi::resp_t        )
   ) i_dm_axi_master (
@@ -374,12 +439,12 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     .gnt_o                 ( dm_master_gnt             ),
     .addr_i                ( dm_master_add             ),
     .we_i                  ( dm_master_we              ),
-    .wdata_i               ( dm_master_wdata           ),
-    .be_i                  ( dm_master_be              ),
+    .wdata_i               ( dm_master_wdata_bus       ),
+    .be_i                  ( dm_master_be_bus          ),
     .size_i                ( 2'b11                     ), // always do 64bit here and use byte enables to gate
     .id_i                  ( '0                        ),
     .valid_o               ( dm_master_r_valid         ),
-    .rdata_o               ( dm_master_r_rdata         ),
+    .rdata_o               ( dm_master_r_rdata_bus     ),
     .id_o                  (                           ),
     .critical_word_o       (                           ),
     .critical_word_valid_o (                           ),
@@ -449,7 +514,7 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
   // ------------------------------
   AXI_BUS #(
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
-    .AXI_DATA_WIDTH ( AXI_DATA_WIDTH               ),
+    .AXI_DATA_WIDTH ( MemAxiDataWidth              ),
     .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave ),
     .AXI_USER_WIDTH ( AXI_USER_WIDTH               )
   ) dram();
@@ -457,9 +522,9 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
   logic                         req;
   logic                         we;
   logic [AXI_ADDRESS_WIDTH-1:0] addr;
-  logic [AXI_DATA_WIDTH/8-1:0]  be;
-  logic [AXI_DATA_WIDTH-1:0]    wdata;
-  logic [AXI_DATA_WIDTH-1:0]    rdata;
+  logic [MemAxiDataWidth/8-1:0] be;
+  logic [MemAxiDataWidth-1:0]   wdata;
+  logic [MemAxiDataWidth-1:0]   rdata;
   logic [AXI_USER_WIDTH-1:0]    wuser;
   logic [AXI_USER_WIDTH-1:0]    ruser;
 
@@ -467,7 +532,7 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
 
   axi_riscv_atomics_wrap #(
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
-    .AXI_DATA_WIDTH ( AXI_DATA_WIDTH               ),
+    .AXI_DATA_WIDTH ( MemAxiDataWidth              ),
     .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave ),
     .AXI_USER_WIDTH ( AXI_USER_WIDTH               ),
     .AXI_MAX_WRITE_TXNS ( 1  ),
@@ -475,20 +540,20 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
   ) i_axi_riscv_atomics (
     .clk_i,
     .rst_ni ( ndmreset_n               ),
-    .slv    ( master[ariane_soc::DRAM] ),
+    .slv    ( dram_xbar                ),
     .mst    ( dram                     )
   );
 
   AXI_BUS #(
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
-    .AXI_DATA_WIDTH ( AXI_DATA_WIDTH               ),
+    .AXI_DATA_WIDTH ( MemAxiDataWidth              ),
     .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave + AxiCheriExtraIdBits ),
     .AXI_USER_WIDTH ( AXI_USER_WIDTH               )
   ) dram_delayed();
 
   AXI_BUS #(
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
-    .AXI_DATA_WIDTH ( AXI_DATA_WIDTH               ),
+    .AXI_DATA_WIDTH ( MemAxiDataWidth              ),
     .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave + 1 ),
     .AXI_USER_WIDTH ( AXI_USER_WIDTH               )
   ) tag_mst();
@@ -496,7 +561,7 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
   axi_delayer_intf #(
     .AXI_ID_WIDTH        ( ariane_axi_soc::IdWidthSlave + AxiCheriExtraIdBits ),
     .AXI_ADDR_WIDTH      ( AXI_ADDRESS_WIDTH            ),
-    .AXI_DATA_WIDTH      ( AXI_DATA_WIDTH               ),
+    .AXI_DATA_WIDTH      ( MemAxiDataWidth              ),
     .AXI_USER_WIDTH      ( AXI_USER_WIDTH               ),
     .STALL_RANDOM_INPUT  ( StallRandomInput             ),
     .STALL_RANDOM_OUTPUT ( StallRandomOutput            ),
@@ -512,7 +577,7 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
   axi2mem #(
     .AXI_ID_WIDTH   ( ariane_axi_soc::IdWidthSlave + AxiCheriExtraIdBits ),
     .AXI_ADDR_WIDTH ( AXI_ADDRESS_WIDTH            ),
-    .AXI_DATA_WIDTH ( AXI_DATA_WIDTH               ),
+    .AXI_DATA_WIDTH ( MemAxiDataWidth              ),
     .AXI_USER_WIDTH ( AXI_USER_WIDTH               )
   ) i_axi2mem (
     .clk_i  ( clk_i        ),
@@ -549,8 +614,20 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
   `AXI_ASSIGN_TO_REQ(dram_req, dram)
   `AXI_ASSIGN_FROM_RESP(dram, dram_resp)
 
-  ariane_axi_soc::req_slv_t  tagcfg_req;
-  ariane_axi_soc::resp_slv_t tagcfg_resp;
+  // The tag controller configuration port is 64-bit (on the peripheral crossbar)
+  typedef logic [AXI_DATA_WIDTH-1:0]   axi_cfg_data_t;
+  typedef logic [AXI_DATA_WIDTH/8-1:0] axi_cfg_strb_t;
+  typedef logic [ariane_axi_soc::IdWidthSlave-1:0] axi_cfg_id_t;
+  `AXI_TYPEDEF_AW_CHAN_T(axi_cfg_aw_t, axi_addr_t, axi_cfg_id_t, axi_user_t)
+  `AXI_TYPEDEF_W_CHAN_T(axi_cfg_w_t, axi_cfg_data_t, axi_cfg_strb_t, axi_user_t)
+  `AXI_TYPEDEF_B_CHAN_T(axi_cfg_b_t, axi_cfg_id_t, axi_user_t)
+  `AXI_TYPEDEF_AR_CHAN_T(axi_cfg_ar_t, axi_addr_t, axi_cfg_id_t, axi_user_t)
+  `AXI_TYPEDEF_R_CHAN_T(axi_cfg_r_t, axi_cfg_data_t, axi_cfg_id_t, axi_user_t)
+  `AXI_TYPEDEF_REQ_T(axi_cfg_req_t, axi_cfg_aw_t, axi_cfg_w_t, axi_cfg_ar_t)
+  `AXI_TYPEDEF_RESP_T(axi_cfg_resp_t, axi_cfg_b_t, axi_cfg_r_t)
+
+  axi_cfg_req_t  tagcfg_req;
+  axi_cfg_resp_t tagcfg_resp;
   `AXI_ASSIGN_TO_REQ(tagcfg_req, master[ariane_soc::TagCfg])
   `AXI_ASSIGN_FROM_RESP(master[ariane_soc::TagCfg], tagcfg_resp)
 
@@ -586,7 +663,10 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
         .slv_req_t               (ariane_axi_soc::req_slv_t),
         .slv_resp_t              (ariane_axi_soc::resp_slv_t),
         .mst_req_t               (axi_mst_req_t),
-        .mst_resp_t              (axi_mst_resp_t)
+        .mst_resp_t              (axi_mst_resp_t),
+        .cfg_data_width          (AXI_DATA_WIDTH),
+        .cfg_req_t               (axi_cfg_req_t),
+        .cfg_resp_t              (axi_cfg_resp_t)
     ) i_axi_tagctrl_top (
         .clk_i,
         .rst_ni,
@@ -603,8 +683,11 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     assign dram_resp = axi_tag_resp;
   end
 
+  // Same memory size (in bytes) whatever the width of the bus
+  localparam int unsigned SramWords = NUM_WORDS / (MemAxiDataWidth / AXI_DATA_WIDTH);
+
   sram #(
-    .DATA_WIDTH ( AXI_DATA_WIDTH ),
+    .DATA_WIDTH ( MemAxiDataWidth ),
     .USER_WIDTH ( AXI_USER_WIDTH ),
     .USER_EN    ( 0              ),
 `ifdef VERILATOR
@@ -612,13 +695,13 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
 `else
     .SIM_INIT   ( "zeros"        ),
 `endif
-    .NUM_WORDS  ( NUM_WORDS      )
+    .NUM_WORDS  ( SramWords      )
   ) i_sram (
     .clk_i      ( clk_i                                                                       ),
     .rst_ni     ( rst_ni                                                                      ),
     .req_i      ( req                                                                         ),
     .we_i       ( we                                                                          ),
-    .addr_i     ( addr[$clog2(NUM_WORDS)-1+$clog2(AXI_DATA_WIDTH/8):$clog2(AXI_DATA_WIDTH/8)] ),
+    .addr_i     ( addr[$clog2(SramWords)-1+$clog2(MemAxiDataWidth/8):$clog2(MemAxiDataWidth/8)] ),
     .wuser_i    ( wuser                                                                       ),
     .wdata_i    ( wdata                                                                       ),
     .be_i       ( be                                                                          ),
@@ -661,20 +744,114 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     NoAddrRules: unsigned'(ariane_soc::NB_PERIPHERALS)
   };
 
-  axi_xbar_intf #(
-    .AXI_USER_WIDTH ( AXI_USER_WIDTH          ),
-    .Cfg            ( AXI_XBAR_CFG            ),
-    .rule_t         ( axi_pkg::xbar_rule_64_t )
-  ) i_axi_xbar (
-    .clk_i                 ( clk_i      ),
-    .rst_ni                ( ndmreset_n ),
-    .test_i                ( test_en    ),
-    .slv_ports             ( slave      ),
-    .mst_ports             ( master     ),
-    .addr_map_i            ( addr_map   ),
-    .en_default_mst_port_i ( '0         ),
-    .default_mst_port_i    ( '0         )
-  );
+  if (!WideAxi) begin : gen_xbar
+    axi_xbar_intf #(
+      .AXI_USER_WIDTH ( AXI_USER_WIDTH          ),
+      .Cfg            ( AXI_XBAR_CFG            ),
+      .rule_t         ( axi_pkg::xbar_rule_64_t )
+    ) i_axi_xbar (
+      .clk_i                 ( clk_i      ),
+      .rst_ni                ( ndmreset_n ),
+      .test_i                ( test_en    ),
+      .slv_ports             ( slave      ),
+      .mst_ports             ( master     ),
+      .addr_map_i            ( addr_map   ),
+      .en_default_mst_port_i ( '0         ),
+      .default_mst_port_i    ( '0         )
+    );
+
+    axi_join_intf i_dram_join (
+      .in  ( master[ariane_soc::DRAM] ),
+      .out ( dram_xbar                )
+    );
+  end else begin : gen_xbar_wide
+    // Wide crossbar: DRAM, everything else to the peripherals
+    axi_pkg::xbar_rule_64_t [0:0] wide_addr_map;
+    assign wide_addr_map = {
+      axi_pkg::xbar_rule_64_t'{ idx: WideDramPort, start_addr: ariane_soc::DRAMBase, end_addr: ariane_soc::DRAMBase + ariane_soc::DRAMLength }
+    };
+
+    localparam axi_pkg::xbar_cfg_t AXI_XBAR_WIDE_CFG = '{
+      NoSlvPorts: unsigned'(ariane_soc::NrSlaves),
+      NoMstPorts: unsigned'(WidePeriphPort + 1),
+      MaxMstTrans: unsigned'(1),
+      MaxSlvTrans: unsigned'(1),
+      FallThrough: 1'b0,
+      LatencyMode: axi_pkg::NO_LATENCY,
+      AxiIdWidthSlvPorts: unsigned'(ariane_axi_soc::IdWidth),
+      AxiIdUsedSlvPorts: unsigned'(ariane_axi_soc::IdWidth),
+      UniqueIds: 1'b0,
+      AxiAddrWidth: unsigned'(AXI_ADDRESS_WIDTH),
+      AxiDataWidth: unsigned'(MemAxiDataWidth),
+      NoAddrRules: unsigned'(1)
+    };
+
+    axi_xbar_intf #(
+      .AXI_USER_WIDTH ( AXI_USER_WIDTH          ),
+      .Cfg            ( AXI_XBAR_WIDE_CFG       ),
+      .rule_t         ( axi_pkg::xbar_rule_64_t )
+    ) i_axi_xbar_wide (
+      .clk_i                 ( clk_i                                   ),
+      .rst_ni                ( ndmreset_n                              ),
+      .test_i                ( test_en                                 ),
+      .slv_ports             ( wide_slave                              ),
+      .mst_ports             ( wide_master                             ),
+      .addr_map_i            ( wide_addr_map                           ),
+      .en_default_mst_port_i ( '1                                      ),
+      .default_mst_port_i    ( {ariane_soc::NrSlaves{1'(WidePeriphPort)}} )
+    );
+
+    axi_join_intf i_dram_join (
+      .in  ( wide_master[WideDramPort] ),
+      .out ( dram_xbar                 )
+    );
+
+    axi_dw_converter_intf #(
+      .AXI_ID_WIDTH            ( ariane_axi_soc::IdWidthSlave ),
+      .AXI_ADDR_WIDTH          ( AXI_ADDRESS_WIDTH            ),
+      .AXI_SLV_PORT_DATA_WIDTH ( MemAxiDataWidth              ),
+      .AXI_MST_PORT_DATA_WIDTH ( AXI_DATA_WIDTH               ),
+      .AXI_USER_WIDTH          ( AXI_USER_WIDTH               ),
+      .AXI_MAX_READS           ( 1                            )
+    ) i_axi_periph_downsizer (
+      .clk_i  ( clk_i                       ),
+      .rst_ni ( ndmreset_n                  ),
+      .slv    ( wide_master[WidePeriphPort] ),
+      .mst    ( periph_slave[0]             )
+    );
+
+    // 64-bit peripheral crossbar, with a single slave port (from the wide crossbar). Its DRAM port
+    // is never used (the wide crossbar serves these addresses).
+    localparam axi_pkg::xbar_cfg_t AXI_XBAR_PERIPH_CFG = '{
+      NoSlvPorts: unsigned'(1),
+      NoMstPorts: unsigned'(ariane_soc::NB_PERIPHERALS),
+      MaxMstTrans: unsigned'(1),
+      MaxSlvTrans: unsigned'(1),
+      FallThrough: 1'b0,
+      LatencyMode: axi_pkg::NO_LATENCY,
+      AxiIdWidthSlvPorts: unsigned'(ariane_axi_soc::IdWidthSlave),
+      AxiIdUsedSlvPorts: unsigned'(ariane_axi_soc::IdWidthSlave),
+      UniqueIds: 1'b0,
+      AxiAddrWidth: unsigned'(AXI_ADDRESS_WIDTH),
+      AxiDataWidth: unsigned'(AXI_DATA_WIDTH),
+      NoAddrRules: unsigned'(ariane_soc::NB_PERIPHERALS)
+    };
+
+    axi_xbar_intf #(
+      .AXI_USER_WIDTH ( AXI_USER_WIDTH          ),
+      .Cfg            ( AXI_XBAR_PERIPH_CFG     ),
+      .rule_t         ( axi_pkg::xbar_rule_64_t )
+    ) i_axi_xbar (
+      .clk_i                 ( clk_i        ),
+      .rst_ni                ( ndmreset_n   ),
+      .test_i                ( test_en      ),
+      .slv_ports             ( periph_slave ),
+      .mst_ports             ( master       ),
+      .addr_map_i            ( addr_map     ),
+      .en_default_mst_port_i ( '0           ),
+      .default_mst_port_i    ( '0           )
+    );
+  end
 
   // ---------------
   // CLINT
@@ -801,8 +978,13 @@ module ariane_testharness import cva6_cheri_pkg::*; #(
     .noc_resp_i           ( axi_ariane_resp     )
   );
 
-  `AXI_ASSIGN_FROM_REQ(slave[0], axi_ariane_req)
-  `AXI_ASSIGN_TO_RESP(axi_ariane_resp, slave[0])
+  if (WideAxi) begin : gen_core_axi_wide
+    `AXI_ASSIGN_FROM_REQ(wide_slave[0], axi_ariane_req)
+    `AXI_ASSIGN_TO_RESP(axi_ariane_resp, wide_slave[0])
+  end else begin : gen_core_axi
+    `AXI_ASSIGN_FROM_REQ(slave[0], axi_ariane_req)
+    `AXI_ASSIGN_TO_RESP(axi_ariane_resp, slave[0])
+  end
 
   // -------------
   // Simulation Helper Functions

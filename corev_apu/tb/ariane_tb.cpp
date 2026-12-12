@@ -43,6 +43,8 @@
 #include <fesvr/htif_hexwriter.h>
 #include <fesvr/elfloader.h>
 #include "remote_bitbang.h"
+#include "tb_sram_access.h"
+#include <vector>
 
 // This software is heavily based on Rocket Chip
 // Checkout this awesome project:
@@ -349,8 +351,17 @@ done_processing:
   size_t mem_size = 0xFFFFFF;
   while(get_section(&addr, &len))
   {
-    if (addr == 0x80000000)
+    if (addr == 0x80000000) {
+#if (VERILATOR_VERSION_INTEGER >= 5000000)
+      if (tb_sram_cuts<std::remove_pointer_t<decltype(top->rootp)>>() > 1) {
+        // Memory wider than 64 bits: the 64-bit words are spread across the cuts
+        std::vector<uint8_t> buf(mem_size + 1);
+        read_section_void(addr, (void *) buf.data(), mem_size);
+        tb_sram_load(top->rootp, buf.data(), buf.size() & ~size_t(7));
+      } else
+#endif
         read_section_void(addr, (void *) MEM , mem_size);
+    }
     if (addr == 0x84000000)
         try {
           read_section_void(addr, (void *) MEM_USER , mem_size);
