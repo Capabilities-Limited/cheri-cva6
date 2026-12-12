@@ -110,7 +110,7 @@ package cva6_config_pkg;
       DataUserEn: unsigned'(1),
       WtDcacheWbufDepth: int'(8),
       FetchUserWidth: unsigned'(32),
-      FetchUserEn: unsigned'(1),
+      FetchUserEn: unsigned'(0),
       InstrTlbEntries: int'(2),
       DataTlbEntries: int'(2),
       UseSharedTlb: bit'(1),
