@@ -77,13 +77,29 @@ module cva6_hpdcache_subsystem
     //  {{{
     //    Cache management
     // Data cache enable - CSR_REGFILE
-    input  logic dcache_enable_i,
+    input logic dcache_enable_i,
     // Data cache flush - CONTROLLER
-    input  logic dcache_flush_i,
+    input logic dcache_flush_i,
     // Flush acknowledge - CONTROLLER
     output logic dcache_flush_ack_o,
     // Load or store miss - PERF_COUNTERS
     output logic dcache_miss_o,
+    // Data cache scrubber enable - CSR_REGFILE
+    input logic dcache_scrub_enable_i,
+    // Data cache scrubber period - CSR_REGFILE
+    input logic [5:0] dcache_scrub_period_i,
+    // Data cache scrubber cycle - CSR_REGFILE
+    output logic dcache_scrub_cycle_o,
+    // Data cache data error corrected - CSR_REGFILE
+    output logic dcache_dat_cor_err_o,
+    // Data cache data error detected but not corrected - CSR_REGFILE
+    output logic dcache_dat_unc_err_o,
+    // Data cache tag error corrected - CSR_REGFILE
+    output logic dcache_dir_cor_err_o,
+    // Data cache tag error detected but not corrected - CSR_REGFILE
+    output logic dcache_dir_unc_err_o,
+    // Instruction cache ECC error corrected (directory or data) - SUBSYSTEM
+    output logic icache_ecc_cor_err_o,
 
     // AMO request - EX_STAGE
     input  ariane_pkg::amo_req_t                 dcache_amo_req_i,
@@ -131,43 +147,6 @@ module cva6_hpdcache_subsystem
     return y < x ? x : y;
   endfunction
 
-  //  I$ instantiation
-  //  {{{
-  logic icache_miss_valid, icache_miss_ready;
-  icache_req_t icache_miss;
-
-  logic icache_miss_resp_valid;
-  icache_rtrn_t icache_miss_resp;
-
-  localparam int ICACHE_RDTXID = 1 << (CVA6Cfg.MEM_TID_WIDTH - 1);
-
-  cva6_icache #(
-      .CVA6Cfg(CVA6Cfg),
-      .icache_areq_t(icache_areq_t),
-      .icache_arsp_t(icache_arsp_t),
-      .icache_dreq_t(icache_dreq_t),
-      .icache_drsp_t(icache_drsp_t),
-      .icache_req_t(icache_req_t),
-      .icache_rtrn_t(icache_rtrn_t),
-      .RdTxId(ICACHE_RDTXID)
-  ) i_cva6_icache (
-      .clk_i         (clk_i),
-      .rst_ni        (rst_ni),
-      .flush_i       (icache_flush_i),
-      .en_i          (icache_en_i),
-      .miss_o        (icache_miss_o),
-      .areq_i        (icache_areq_i),
-      .areq_o        (icache_areq_o),
-      .dreq_i        (icache_dreq_i),
-      .dreq_o        (icache_dreq_o),
-      .mem_rtrn_vld_i(icache_miss_resp_valid),
-      .mem_rtrn_i    (icache_miss_resp),
-      .mem_data_req_o(icache_miss_valid),
-      .mem_data_ack_i(icache_miss_ready),
-      .mem_data_o    (icache_miss)
-  );
-  //  }}}
-
   //  D$ instantiation
   //  {{{
   `include "hpdcache_typedef.svh"
@@ -197,7 +176,6 @@ module cva6_hpdcache_subsystem
     userCfg.victimSel = hpdcache_pkg::HPDCACHE_VICTIM_RANDOM;
     userCfg.dataWaysPerRamWord = __minu(CVA6Cfg.DCACHE_SET_ASSOC, 128 / userCfg.wordWidth);
     userCfg.dataSetsPerRam = CVA6Cfg.DCACHE_NUM_WORDS;
-    userCfg.dataRamByteEnable = 1'b1;
     userCfg.accessWords = __maxu(CVA6Cfg.AxiDataWidth / userCfg.wordWidth, userCfg.reqWords);
     userCfg.mshrSets = CVA6Cfg.NrLoadBufEntries < 16 ? 1 : CVA6Cfg.NrLoadBufEntries / 2;
     userCfg.mshrWays = CVA6Cfg.NrLoadBufEntries < 16 ? CVA6Cfg.NrLoadBufEntries : 2;
@@ -227,8 +205,8 @@ module cva6_hpdcache_subsystem
     userCfg.userEn = CVA6Cfg.CheriPresent;
     userCfg.capAmoEn = CVA6Cfg.CheriPresent;
     userCfg.lowLatency = 1'b1;
-    userCfg.eccEn = 1'b0;  /*FIXME add additional CVA6 parameter*/
-    userCfg.eccScrubberEn = 1'b0;  /*FIXME: add additional CVA6 parameter*/
+    userCfg.eccEn = CVA6Cfg.DcacheEccEnable;
+    userCfg.eccScrubberEn = CVA6Cfg.DcacheEccScrubberEnable;
     return userCfg;
   endfunction
 
@@ -316,6 +294,13 @@ module cva6_hpdcache_subsystem
       .dcache_amo_resp_o(dcache_amo_resp_o),
       .dcache_req_ports_i(dcache_req_ports_i),
       .dcache_req_ports_o(dcache_req_ports_o),
+      .dcache_scrub_enable_i,
+      .dcache_scrub_period_i,
+      .dcache_scrub_cycle_o,
+      .dcache_dat_cor_err_o,
+      .dcache_dat_unc_err_o,
+      .dcache_dir_cor_err_o,
+      .dcache_dir_unc_err_o,
       .wbuffer_empty_o(wbuffer_empty_o),
       .wbuffer_not_ni_o(wbuffer_not_ni_o),
       .hwpf_base_set_i(hwpf_base_set_i),
@@ -353,6 +338,52 @@ module cva6_hpdcache_subsystem
       .dcache_mem_resp_write_i(dcache_write_resp)
   );
 
+  //  I$ instantiation
+  //  {{{
+  //    The I$ memory IDs are [ICACHE_RDTXID, ICACHE_RDTXID + 2**ICACHE_MEM_ID_WIDTH): above the
+  //    IDs of the D$ refills, and below the ID of the D$ uncacheable accesses (all ones)
+  localparam int ICACHE_RDTXID = 1 << (CVA6Cfg.MEM_TID_WIDTH - 1);
+  localparam int ICACHE_MEM_ID_WIDTH = 2;
+
+  logic                 icache_read_ready;
+  logic                 icache_read_valid;
+  hpdcache_mem_req_t    icache_read;
+  logic                 icache_read_resp_ready;
+  logic                 icache_read_resp_valid;
+  hpdcache_mem_resp_r_t icache_read_resp;
+
+  //  Instruction cache built on a read-only HPDcache (with ECC when DcacheEccEnable is set), with
+  //  the same memory interface as the D$ (flits of the AXI data width)
+  cva6_hpdcache_icache #(
+      .CVA6Cfg      (CVA6Cfg),
+      .icache_areq_t(icache_areq_t),
+      .icache_arsp_t(icache_arsp_t),
+      .icache_dreq_t(icache_dreq_t),
+      .icache_drsp_t(icache_drsp_t),
+      .mem_req_t    (hpdcache_mem_req_t),
+      .mem_resp_r_t (hpdcache_mem_resp_r_t),
+      .MemIdWidth   (ICACHE_MEM_ID_WIDTH),
+      .MemIdBase    (CVA6Cfg.MEM_TID_WIDTH'(ICACHE_RDTXID))
+  ) i_cva6_hpdcache_icache (
+      .clk_i                (clk_i),
+      .rst_ni               (rst_ni),
+      .flush_i              (icache_flush_i),
+      .en_i                 (icache_en_i),
+      .miss_o               (icache_miss_o),
+      .areq_i               (icache_areq_i),
+      .areq_o               (icache_areq_o),
+      .dreq_i               (icache_dreq_i),
+      .dreq_o               (icache_dreq_o),
+      .mem_req_read_ready_i (icache_read_ready),
+      .mem_req_read_valid_o (icache_read_valid),
+      .mem_req_read_o       (icache_read),
+      .mem_resp_read_ready_o(icache_read_resp_ready),
+      .mem_resp_read_valid_i(icache_read_resp_valid),
+      .mem_resp_read_i      (icache_read_resp),
+      .ecc_cor_err_o        (icache_ecc_cor_err_o)
+  );
+  //  }}}
+
   //  AXI arbiter instantiation
   //  {{{
   cva6_hpdcache_subsystem_axi_arbiter #(
@@ -362,8 +393,8 @@ module cva6_hpdcache_subsystem
       .hpdcache_mem_req_w_t (hpdcache_mem_req_w_t),
       .hpdcache_mem_resp_r_t(hpdcache_mem_resp_r_t),
       .hpdcache_mem_resp_w_t(hpdcache_mem_resp_w_t),
-      .icache_req_t         (icache_req_t),
-      .icache_rtrn_t        (icache_rtrn_t),
+      .IcacheIdBase         (ICACHE_RDTXID),
+      .IcacheIdWidth        (ICACHE_MEM_ID_WIDTH),
 
       .AxiAddrWidth (CVA6Cfg.AxiAddrWidth),
       .AxiDataWidth (CVA6Cfg.AxiDataWidth),
@@ -380,13 +411,14 @@ module cva6_hpdcache_subsystem
       .clk_i,
       .rst_ni,
 
-      .icache_miss_valid_i(icache_miss_valid),
-      .icache_miss_ready_o(icache_miss_ready),
-      .icache_miss_i      (icache_miss),
-      .icache_miss_id_i   (hpdcache_mem_id_t'(ICACHE_RDTXID)),
+      .icache_read_ready_o(icache_read_ready),
+      .icache_read_valid_i(icache_read_valid),
+      .icache_read_i      (icache_read),
 
-      .icache_miss_resp_valid_o(icache_miss_resp_valid),
-      .icache_miss_resp_o      (icache_miss_resp),
+      .icache_read_resp_ready_i(icache_read_resp_ready),
+      .icache_read_resp_valid_o(icache_read_resp_valid),
+      .icache_read_resp_o      (icache_read_resp),
+
 
       .dcache_read_ready_o(dcache_read_ready),
       .dcache_read_valid_i(dcache_read_valid),
@@ -417,14 +449,12 @@ module cva6_hpdcache_subsystem
   //  {{{
   //  pragma translate_off
   initial begin : initial_assertions
-    assert (HPDcacheCfg.u.reqSrcIdWidth >= $clog2(HPDcacheCfg.u.nRequesters))
-    else $fatal(1, "HPDCACHE_REQ_SRC_ID_WIDTH is not wide enough");
     assert (CVA6Cfg.MEM_TID_WIDTH <= CVA6Cfg.AxiIdWidth)
     else $fatal(1, "MEM_TID_WIDTH shall be less or equal to the AxiIdWidth");
-    assert (CVA6Cfg.MEM_TID_WIDTH >= ($clog2(HPDcacheCfg.u.mshrSets * HPDcacheCfg.u.mshrWays) + 1))
-    else $fatal(1, "MEM_TID_WIDTH shall allow to uniquely identify all D$ and I$ miss requests ");
-    assert (CVA6Cfg.MEM_TID_WIDTH >= ($clog2(HPDcacheCfg.u.wbufDirEntries) + 1))
-    else $fatal(1, "MEM_TID_WIDTH shall allow to uniquely identify all D$ write requests ");
+    assert (HPDcacheCfg.u.mshrSets * HPDcacheCfg.u.mshrWays <= ICACHE_RDTXID)
+    else $fatal(1, "the memory IDs of the D$ refills overlap with those of the I$");
+    assert (ICACHE_RDTXID + (1 << ICACHE_MEM_ID_WIDTH) < (1 << CVA6Cfg.MEM_TID_WIDTH))
+    else $fatal(1, "the memory IDs of the I$ overlap with the uncacheable ID of the D$");
   end
 
   a_invalid_instruction_fetch :
