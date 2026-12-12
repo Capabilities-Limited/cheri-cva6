@@ -255,9 +255,9 @@ src :=  $(if $(spike-tandem),verif/tb/core/uvma_core_cntrl_pkg.sv)              
         vendor/capltd/axi_cheri_tagcontroller/src/tag_lookup_engine/tag_lookup_engine_table_lookups_write.sv \
         vendor/capltd/axi_cheri_tagcontroller/src/tag_lookup_engine/tag_lookup_engine_flushing.sv \
         vendor/pulp-platform/common_cells/src/stream_throttle.sv                     \
-        vendor/capltd/pulp_axi/src/axi_throttle.sv                                   \
-        vendor/capltd/pulp_axi/src/axi_hazard_filter.sv                              \
-        vendor/capltd/pulp_axi/src/axi_burst_splitter_gran.sv                        \
+        vendor/capltd/axi_cheri_tagcontroller/vendor/pulp_axi/src/axi_throttle.sv     \
+        vendor/capltd/axi_cheri_tagcontroller/src/axi/axi_hazard_filter.sv            \
+        vendor/capltd/axi_cheri_tagcontroller/vendor/pulp_axi/src/axi_burst_splitter_gran.sv \
         corev_apu/tb/ariane_testharness.sv                                           \
         corev_apu/tb/ariane_peripherals.sv                                           \
         corev_apu/tb/rvfi_tracer.sv                                                  \
