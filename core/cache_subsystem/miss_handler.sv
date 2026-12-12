@@ -223,6 +223,8 @@ module miss_handler
     // AMOs
     amo_resp_o.ack              = 1'b0;
     amo_resp_o.result           = '0;
+    amo_resp_o.error            = 1'b0;
+    amo_resp_o.addr             = amo_req_i.operand_a;
     amo_operand_b               = '0;
 
     halfword                    = '0;
