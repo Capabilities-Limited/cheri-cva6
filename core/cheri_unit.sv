@@ -63,10 +63,13 @@ module cheri_unit
   // Set address operations signals
   addrw_t address;
   cap_reg_t res_set_addr;
+  cap_reg_t set_addr_cap;
+  cap_meta_data_t set_addr_cap_meta_info;
 
   // Tag-clearing check signals
   cap_check_select_t operand_a_violations;
   cap_check_select_t check_operand_a_violations;
+  logic check_operand_b_unsealed;
 
   // Output signals
   cap_reg_t clu_result;
@@ -81,9 +84,12 @@ module cheri_unit
   always_comb begin
     // exceptions signals reset
     check_operand_a_violations = {1'b0, 1'b0, 1'b0};
+    check_operand_b_unsealed   = 1'b0;
 
     // Set address operation reset signals
     address                    = '{default: 0};
+    set_addr_cap               = operand_a;
+    set_addr_cap_meta_info     = op_a_meta_info;
 
     // Output reset values
     clu_result                 = REG_NULL_CAP;
@@ -223,6 +229,14 @@ module cheri_unit
         address                         = alu_result_i;
         clu_result                      = res_set_addr;
       end
+      ariane_pkg::SH1ADD, ariane_pkg::SH2ADD, ariane_pkg::SH3ADD, ariane_pkg::SH4ADD,
+      ariane_pkg::SH1ADDUW, ariane_pkg::SH2ADDUW, ariane_pkg::SH3ADDUW, ariane_pkg::SH4ADDUW: begin
+        check_operand_b_unsealed = 1'b1;
+        address                  = alu_result_i;
+        clu_result               = res_set_addr;
+        set_addr_cap             = operand_b;
+        set_addr_cap_meta_info   = op_b_meta_info;
+      end
       // YMV
       ariane_pkg::YMV: begin
         clu_result = operand_a;
@@ -317,12 +331,10 @@ module cheri_unit
   end
 
   // ----------------
-  // Common Operations
-  // 1. Set address operation
-  // 2. Set offset operation
+  // Common set address operation
   // ----------------
   always_comb begin
-    res_set_addr = set_cap_reg_address(operand_a, address, op_a_meta_info);
+    res_set_addr = set_cap_reg_address(set_addr_cap, address, set_addr_cap_meta_info);
   end
 
   // ----------------
@@ -354,7 +366,8 @@ module cheri_unit
   always_comb begin : cheri_output_logic
     clu_result_o = clu_result;
     // Clear result capability tag if there was any violations
-    if ((operand_a_violations & check_operand_a_violations) != {1'b0, 1'b0, 1'b0}) begin
+    if (((operand_a_violations & check_operand_a_violations) != {1'b0, 1'b0, 1'b0}) ||
+            (check_operand_b_unsealed && operand_b_is_sealed)) begin
       clu_result_o.tag = 1'b0;
     end
   end

@@ -95,6 +95,7 @@ module alu
           SH1ADDUW:    operand_a_bitmanip = operand_a[31:0] << 1;
           SH2ADDUW:    operand_a_bitmanip = operand_a[31:0] << 2;
           SH3ADDUW:    operand_a_bitmanip = operand_a[31:0] << 3;
+          SH4ADDUW:    if (CVA6Cfg.CheriPresent) operand_a_bitmanip = operand_a[31:0] << 4;
           CTZW:        operand_a_bitmanip = operand_a_rev32;
           ADDUW, CLZW: operand_a_bitmanip = operand_a[31:0];
           CPOPW:       operand_a_cpop = fu_data_cpop_i.operand_a[31:0];
@@ -105,6 +106,7 @@ module alu
         SH1ADD:  operand_a_bitmanip = operand_a << 1;
         SH2ADD:  operand_a_bitmanip = operand_a << 2;
         SH3ADD:  operand_a_bitmanip = operand_a << 3;
+        SH4ADD:  if (CVA6Cfg.CheriPresent) operand_a_bitmanip = operand_a << 4;
         CTZ:     operand_a_bitmanip = operand_a_rev;
         default: ;
       endcase
@@ -305,7 +307,7 @@ module alu
       unique case (fu_data_i.operation)
         // Add word: Ignore the upper bits and sign extend to 64 bit
         ADDW, SUBW: result_o = {{CVA6Cfg.XLEN - 32{adder_result[31]}}, adder_result[31:0]};
-        SH1ADDUW, SH2ADDUW, SH3ADDUW: result_o = adder_result;
+        SH1ADDUW, SH2ADDUW, SH3ADDUW, SH4ADDUW: result_o = adder_result;
         // Shifts 32 bit
         SLLW, SRLW, SRAW:
         result_o = {{CVA6Cfg.XLEN - 32{shift_result32[31]}}, shift_result32[31:0]};
@@ -318,7 +320,7 @@ module alu
       ORL, ORN: result_o = operand_a | operand_b_neg[CVA6Cfg.XLEN:1];
       XORL, XNOR: result_o = operand_a ^ operand_b_neg[CVA6Cfg.XLEN:1];
       // Adder Operations
-      ADD, SUB, ADDUW, SH1ADD, SH2ADD, SH3ADD: result_o = adder_result;
+      ADD, SUB, ADDUW, SH1ADD, SH2ADD, SH3ADD, SH4ADD: result_o = adder_result;
       // Shift Operations
       SLL, SRL, SRA: result_o = (CVA6Cfg.IS_XLEN64) ? shift_result : shift_result32;
       // Comparison Operations
