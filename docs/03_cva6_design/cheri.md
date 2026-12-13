@@ -15,13 +15,13 @@ The following extensions are enabled, with full capability support where applica
 - C (compressed instructions)
 - A (atomics)
 - Y (capability instructions; this is a new configuration option not present in upstream CVA6)
+- B (bit manipulation)
 - ZYhybrid (hybrid capability instructions; this is a new configuration option not present in upstream CVA6)
 - Zkn (scalar cryptography)
 - Sdext (debug support)
 - Zicbom (cache management operations)
 
 The following are enabled, but have not yet been modified with capability support:
-- B (bit manipulation)
 - Zicond (branchless conditional instructions)
 The following are disabled, and will not work on CVA6-CHERI currently:
 - H (hypervisor)
@@ -148,7 +148,7 @@ The CLU does not throw exceptions, but can reflect capability policy violations 
 
 ### ALU
 The CVA6-CHERI arithmetic logic unit (ALU) has very few changes relative to upstream CVA6 beyond casting 129-bit register values to 64-bit operands for integer arithmetic operations.
-Some CLU operations reuse the ALU result: currently this is just AUIPC and YADD.
+Some CLU operations reuse the ALU result: currently this is just AUIPC, YADD, and Zba RVY bit manipulation instructions.
 
 ### Branch Unit
 CVA6-CHERI implements capability jumps and links, that is, jumps and links that write and read PCC bounds from and to capability-width general-purpose registers.

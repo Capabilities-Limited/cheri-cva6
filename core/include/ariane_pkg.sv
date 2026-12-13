@@ -535,12 +535,14 @@ package ariane_pkg;
     SH1ADDUW,
     SH2ADDUW,
     SH3ADDUW,
+    SH4ADDUW,
     ADDUW,
     SLLIUW,
     // Shift with Add (Bitmanip)
     SH1ADD,
     SH2ADD,
     SH3ADD,
+    SH4ADD,
     // Bitmanip Logical with negate op (Bitmanip)
     ANDN,
     ORN,

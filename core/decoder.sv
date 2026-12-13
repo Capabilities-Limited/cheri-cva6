@@ -1886,7 +1886,6 @@ module decoder
                     end else instruction_o.op = ariane_pkg::YMODEW;
                   end
                   7'b011_0011: instruction_o.op = ariane_pkg::YBNDSRDW;
-                  // YSH instructions ???
                   7'b000_0110: instruction_o.op = ariane_pkg::YEQ;
                   7'b000_1110: instruction_o.op = ariane_pkg::YSS;
                   7'b000_0111: instruction_o.op = ariane_pkg::YSUNSEAL;
@@ -1929,7 +1928,34 @@ module decoder
                       default: illegal_instr = 1'b1;
                     endcase
                   end
-                  default: illegal_instr = 1'b1;
+                  default: begin
+                    if (CVA6Cfg.RVB) begin
+                      // These reuse the ALU then perform the setAddr in the CLU
+                      unique case (instr.rtype.funct7)
+                        7'b0000101: instruction_o.op = ariane_pkg::SH1ADD;
+                        7'b0001101: instruction_o.op = ariane_pkg::SH2ADD;
+                        7'b0010101: instruction_o.op = ariane_pkg::SH3ADD;
+                        7'b0011101:
+                        if (CVA6Cfg.IS_XLEN64) instruction_o.op = ariane_pkg::SH4ADD;
+                        else illegal_instr = 1'b1;
+                        7'b0100101:
+                        if (CVA6Cfg.IS_XLEN64) instruction_o.op = ariane_pkg::SH1ADDUW;
+                        else illegal_instr = 1'b1;
+                        7'b0101101:
+                        if (CVA6Cfg.IS_XLEN64) instruction_o.op = ariane_pkg::SH2ADDUW;
+                        else illegal_instr = 1'b1;
+                        7'b0110101:
+                        if (CVA6Cfg.IS_XLEN64) instruction_o.op = ariane_pkg::SH3ADDUW;
+                        else illegal_instr = 1'b1;
+                        7'b0111101:
+                        if (CVA6Cfg.IS_XLEN64) instruction_o.op = ariane_pkg::SH4ADDUW;
+                        else illegal_instr = 1'b1;
+                        default: illegal_instr = 1'b1;
+                      endcase
+                    end else begin
+                      illegal_instr = 1'b1;
+                    end
+                  end
                 endcase
               end
               3'b100: begin  // YADDI
