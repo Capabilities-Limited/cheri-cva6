@@ -80,10 +80,10 @@ package cva6_cheri_pkg;
       * Capability encoded architectural permission bits
       */
   typedef struct packed {
-    // Allow loading capabilities with non-zero cap_level
+    // Allow storing capabilities with zero cap_level (local)
     bool_t permit_store_level;
-    // Allow loading capabilities with permit_store_level greater than this one
-    bool_t permit_elevate_level;
+    // Allow loading capabilities with non-zero cap_level (global)
+    bool_t permit_load_global;
     // Allow loading writeable capabilites through unwriteable ones.
     bool_t permit_load_mutable;
     /**
@@ -131,7 +131,7 @@ package cva6_cheri_pkg;
     bool_t                          permit_cap;
     bool_t                          cap_level;
     bool_t                          permit_store_level;
-    bool_t                          permit_elevate_level;
+    bool_t                          permit_load_global;
     bool_t                          permit_load_mutable;
     bool_t                          permit_store;
   } cap_report_perms_t;
@@ -288,7 +288,7 @@ package cva6_cheri_pkg;
   function automatic cap_hperms_t legalize_arch_perms(cap_hperms_t p);
     cap_hperms_t ap = p;
     ap.permit_cap = (ap.permit_load || ap.permit_store) ? ap.permit_cap : 0;
-    ap.permit_elevate_level = (ap.permit_cap && ap.permit_load) ? ap.permit_elevate_level : 0;
+    ap.permit_load_global = (ap.permit_cap && ap.permit_load) ? ap.permit_load_global : 0;
     ap.permit_load_mutable = (ap.permit_cap && ap.permit_load) ? ap.permit_load_mutable : 0;
     ap.permit_store_level = ap.permit_cap ? ap.permit_store_level : 0;
     ap.access_sys_regs = p.permit_execute ? p.access_sys_regs : 0;
@@ -743,7 +743,7 @@ package cva6_cheri_pkg;
         permit_cap           : hp.permit_cap,
         cap_level            : hp.cap_level,
         permit_store_level   : hp.permit_store_level,
-        permit_elevate_level : hp.permit_elevate_level,
+        permit_load_global   : hp.permit_load_global,
         permit_load_mutable  : hp.permit_load_mutable,
         permit_store         : hp.permit_store
     };
@@ -758,7 +758,7 @@ package cva6_cheri_pkg;
   function automatic cap_hperms_t report_perms_to_hperms(cap_report_perms_t rp);
     cap_hperms_t hp = '{
         permit_store_level   : rp.permit_store_level,
-        permit_elevate_level : rp.permit_elevate_level,
+        permit_load_global   : rp.permit_load_global,
         permit_load_mutable  : rp.permit_load_mutable,
         access_sys_regs      : rp.access_sys_regs,
         permit_execute       : rp.permit_execute,

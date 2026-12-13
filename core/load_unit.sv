@@ -107,8 +107,7 @@ module load_unit
     logic [CVA6Cfg.VLEN-1:0] vaddr;  // virtual address
     fu_op operation;  // type of load
     logic allow_tag;
-    logic allow_elevate;
-    logic allow_cap_level;
+    logic allow_load_global;
     logic allow_load_mutable;
   } ldbuf_t;
 
@@ -238,8 +237,7 @@ module load_unit
     lsu_ctrl_i.vaddr,
     lsu_ctrl_i.operation,
     lsu_ctrl_i.allow_tag,
-    lsu_ctrl_i.allow_elevate,
-    lsu_ctrl_i.allow_cap_level,
+    lsu_ctrl_i.allow_load_global,
     lsu_ctrl_i.allow_load_mutable
   };
   if (CVA6Cfg.CheriPresent) begin
@@ -683,11 +681,11 @@ module load_unit
       end
       if (result_o[CVA6Cfg.REGLEN-1]) begin
         automatic cva6_cheri_pkg::cap_reg_t result_cap = result_o;
-        if (!ldbuf_rdata.allow_elevate && result_cap.otype == cva6_cheri_pkg::UNSEALED_CAP) begin
-          result_cap.hperms.permit_elevate_level = 1'b0;
-        end
-        if (!ldbuf_rdata.allow_cap_level) begin
+        if (!ldbuf_rdata.allow_load_global) begin
           result_cap.hperms.cap_level = 1'b0;
+          if (result_cap.otype == cva6_cheri_pkg::UNSEALED_CAP) begin
+            result_cap.hperms.permit_load_global = 1'b0;
+          end
         end
         if (!ldbuf_rdata.allow_load_mutable && result_cap.otype == cva6_cheri_pkg::UNSEALED_CAP) begin
           result_cap.hperms.permit_load_mutable = 1'b0;
