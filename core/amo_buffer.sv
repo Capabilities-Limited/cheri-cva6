@@ -27,10 +27,13 @@ module amo_buffer #(
     input  logic [CVA6Cfg.PLEN-1:0]      paddr_i,            // physical address of store which needs to be placed in the queue
     input logic [CVA6Cfg.CLEN-1:0] data_i,  // data which is placed in the queue
     input logic [CVA6Cfg.CheriCapTagWidth-1:0] cap_tag_i,  // CHERI: capability tag
+    input cva6_cheri_pkg::cap_load_filter_t cap_filter_i,  // CHERI: filtering to perform on loaded caps
     input logic [CVA6Cfg.DCACHE_DATA_SIZE_WIDTH-1:0] data_size_i,  // type of request we are making (e.g.: bytes to write)
     // D$
     output ariane_pkg::amo_req_t amo_req_o,  // request to cache subsystem
     input ariane_pkg::amo_resp_t amo_resp_i,  // response from cache subsystem
+    // Commit
+    output cva6_cheri_pkg::cap_load_filter_t amo_cap_filter_o, // Info for commit to handle any cap filtering
     // Auxiliary signals
     input logic amo_valid_commit_i,  // We have a valid AMO in the commit stage
     input logic no_st_pending_i  // there is currently no store pending anymore
@@ -44,6 +47,7 @@ module amo_buffer #(
     logic [CVA6Cfg.CLEN-1:0]                   data;
     logic [CVA6Cfg.CheriCapTagWidth-1:0]       cap_vld;
     logic [CVA6Cfg.DCACHE_DATA_SIZE_WIDTH-1:0] size;
+    cva6_cheri_pkg::cap_load_filter_t          cap_filter;
   } amo_op_t;
 
   amo_op_t amo_data_in, amo_data_out;
@@ -56,11 +60,14 @@ module amo_buffer #(
   assign amo_req_o.operand_b = amo_data_out.data;
   assign amo_req_o.cap_vld = amo_data_out.cap_vld;
 
+  assign amo_cap_filter_o = amo_data_out.cap_filter;
+
   assign amo_data_in.op = amo_op_i;
   assign amo_data_in.data = data_i;
   assign amo_data_in.paddr = paddr_i;
   assign amo_data_in.cap_vld = cap_tag_i;
   assign amo_data_in.size = data_size_i;
+  assign amo_data_in.cap_filter = cap_filter_i;
 
   // only flush if we are currently not committing the AMO
   // e.g.: it is not speculative anymore
