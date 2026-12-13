@@ -218,11 +218,9 @@ module cheri_unit
       ariane_pkg::YTYPER: begin
         clu_result = ariane_pkg::x_to_reg({{CVA6Cfg.XLEN - 1{1'b0}}, operand_a.otype});
       end
-      // CIncOffset and CIncOffsetImm
-      // TODO-cheri(ninolomata): use ALU to calculate address
-      ariane_pkg::YADD: begin
+      ariane_pkg::ADD: begin
         check_operand_a_violations.seal = 1'b1;
-        address                         = operand_a_address + operand_b_address;
+        address                         = alu_result_i;
         clu_result                      = res_set_addr;
       end
       // YMV

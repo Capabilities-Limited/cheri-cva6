@@ -148,6 +148,7 @@ The CLU does not throw exceptions, but can reflect capability policy violations 
 
 ### ALU
 The CVA6-CHERI arithmetic logic unit (ALU) has very few changes relative to upstream CVA6 beyond casting 129-bit register values to 64-bit operands for integer arithmetic operations.
+Some CLU operations reuse the ALU result: currently this is just AUIPC and YADD.
 
 ### Branch Unit
 CVA6-CHERI implements capability jumps and links, that is, jumps and links that write and read PCC bounds from and to capability-width general-purpose registers.

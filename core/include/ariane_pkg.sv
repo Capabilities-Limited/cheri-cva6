@@ -347,7 +347,6 @@ package ariane_pkg;
     YMODEW,
     YHIW,
     YADDRW,
-    YADD,
     YBNDSRW,
     YBNDSRDW,
     YBNDSW,
