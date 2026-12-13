@@ -151,7 +151,7 @@ module cva6_mmu
   logic ptw_active;  // PTW is currently walking a page table
   logic walking_instr;  // PTW is walking because of an ITLB miss
   logic ptw_error;  // PTW threw an exception
-  logic [1:0] ptw_cheri_error;  // PTW threw a CHERI exception
+  logic ptw_cheri_error;  // PTW threw a CHERI exception
   logic ptw_error_at_g_st;  // PTW threw an exception at the G-Stage
   logic ptw_err_at_g_int_st;  // PTW threw an exception at the G-Stage during S-Stage translation
   logic ptw_access_exception;  // PTW threw an access exception (PMPs)
