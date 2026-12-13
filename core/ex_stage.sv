@@ -241,6 +241,8 @@ module ex_stage
     input logic dcache_wbuffer_not_ni_i,
     // AMO request - CACHE
     output amo_req_t amo_req_o,
+    // AMO request cap filter - commit_stage
+    output cva6_cheri_pkg::cap_load_filter_t amo_cap_filter_o,
     // AMO response - CACHE
     input amo_resp_t amo_resp_i,
     // To count the instruction TLB misses - PERF_COUNTERS
@@ -636,6 +638,7 @@ module ex_stage
       .dcache_wbuffer_not_ni_i,
       .amo_valid_commit_i,
       .amo_req_o,
+      .amo_cap_filter_o,
       .amo_resp_i,
       .tinst_i               (lsu_tinst),
       .pmpcfg_i,

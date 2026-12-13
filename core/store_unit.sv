@@ -86,6 +86,8 @@ module store_unit
     output logic page_offset_matches_o,
     // AMO request - CACHES
     output amo_req_t amo_req_o,
+    // AMO request cap filter - commit_stage
+    output cva6_cheri_pkg::cap_load_filter_t amo_cap_filter_o,
     // AMO response - CACHES
     input amo_resp_t amo_resp_i,
     // Data cache request - CACHES
@@ -174,6 +176,7 @@ module store_unit
   // keep the data and the byte enable for the second cycle (after address translation)
   logic [CVA6Cfg.CLEN-1:0] st_data_n, st_data_q;
   logic [CVA6Cfg.CheriCapTagWidth-1:0] st_cap_tag_n, st_cap_tag_q;
+  cva6_cheri_pkg::cap_load_filter_t st_cap_filter_n, st_cap_filter_q;
   logic [(CVA6Cfg.CLEN/8)-1:0] st_be_n, st_be_q;
   logic [CVA6Cfg.DCACHE_DATA_SIZE_WIDTH-1:0] st_data_size_n, st_data_size_q;
   amo_t amo_op_d, amo_op_q;
@@ -321,8 +324,10 @@ module store_unit
     );
     if (CVA6Cfg.CheriPresent) begin
       st_cap_tag_n = instr_is_cap ? tmp_cap.tag : 1'b0;
+      st_cap_filter_n = lsu_ctrl_i.cap_load_filter;
     end else begin
       st_cap_tag_n = '0;
+      st_cap_filter_n = '0;
     end
     st_data_size_n = extract_transfer_size(lsu_ctrl_i.operation);
     // save AMO op for next cycle
@@ -417,8 +422,10 @@ module store_unit
         .amo_op_i          (amo_op_q),
         .data_i            (st_data_q),
         .cap_tag_i         (st_cap_tag_q),
+        .cap_filter_i      (st_cap_filter_q),
         .data_size_i       (st_data_size_q),
         .amo_req_o         (amo_req_o),
+        .amo_cap_filter_o  (amo_cap_filter_o),
         .amo_resp_i        (amo_resp_i),
         .amo_valid_commit_i(amo_valid_commit_i),
         .no_st_pending_i   (no_st_pending_o)
@@ -442,6 +449,7 @@ module store_unit
       cbo_op_q       <= ariane_pkg::CBO_NONE;
       if (CVA6Cfg.CheriPresent) begin
         st_cap_tag_q <= '0;
+        st_cap_filter_q <= '0;
         cap_translation_req_q <= '0;
       end
     end else begin
@@ -454,6 +462,7 @@ module store_unit
       cbo_op_q       <= cbo_op_d;
       if (CVA6Cfg.CheriPresent) begin
         st_cap_tag_q <= st_cap_tag_n;
+        st_cap_filter_q <= st_cap_filter_n;
         cap_translation_req_q <= cap_translation_req_d;
       end
     end

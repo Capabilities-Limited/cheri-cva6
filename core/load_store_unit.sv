@@ -155,17 +155,19 @@ module load_store_unit
     output logic                                      dtlb_miss_o,
 
     // Data cache request output - CACHES
-    input  dcache_req_o_t [2:0] dcache_req_ports_i,
+    input  dcache_req_o_t                    [2:0] dcache_req_ports_i,
     // Data cache request input - CACHES
-    output dcache_req_i_t [2:0] dcache_req_ports_o,
+    output dcache_req_i_t                    [2:0] dcache_req_ports_o,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
-    input  logic                dcache_wbuffer_empty_i,
+    input  logic                                   dcache_wbuffer_empty_i,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
-    input  logic                dcache_wbuffer_not_ni_i,
+    input  logic                                   dcache_wbuffer_not_ni_i,
     // AMO request - CACHE
-    output amo_req_t            amo_req_o,
+    output amo_req_t                               amo_req_o,
+    // AMO request cap filter - commit_stage
+    output cva6_cheri_pkg::cap_load_filter_t       amo_cap_filter_o,
     // AMO response - CACHE
-    input  amo_resp_t           amo_resp_i,
+    input  amo_resp_t                              amo_resp_i,
 
     // PMP configuration - CSR_REGFILE
     input riscv::pmpcfg_t [avoid_neg(CVA6Cfg.NrPMPEntries-1):0]                   pmpcfg_i,
@@ -624,6 +626,7 @@ module load_store_unit
       .page_offset_matches_o           (page_offset_matches),
       // AMOs
       .amo_req_o,
+      .amo_cap_filter_o,
       .amo_resp_i,
       // to memory arbiter
       .req_port_i                      (dcache_req_ports_i[2]),

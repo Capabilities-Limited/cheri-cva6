@@ -58,6 +58,8 @@ module commit_stage
     output logic [CVA6Cfg.NrCommitPorts-1:0] we_fpr_o,
     // Result of AMO operation - CACHE
     input amo_resp_t amo_resp_i,
+    // Cap filter to apply to amo result - EX_STAGE
+    input cva6_cheri_pkg::cap_load_filter_t amo_cap_filter_i,
     // Current PCC - ISSUE_STAGE
     input logic [CVA6Cfg.PCLEN-1:0] pcc_i,
     // TO_BE_COMPLETED - FRONTEND_CSR_REGFILE
@@ -177,8 +179,13 @@ module commit_stage
     commit_lsu_o = 1'b0;
     commit_csr_o = 1'b0;
     // amos will commit on port 0
-    wdata_o[0] = (CVA6Cfg.RVA && amo_resp_i.ack) ? cva6_cheri_pkg::cap_mem_to_cap_reg(
-        {amo_resp_i.cap_vld, amo_resp_i.result[CVA6Cfg.CLEN-1:0]}) : commit_instr_i[0].result;
+    if (CVA6Cfg.RVA && amo_resp_i.ack) begin
+      wdata_o[0] = cva6_cheri_pkg::cap_mem_to_cap_reg({amo_resp_i.cap_vld,
+                                                       amo_resp_i.result[CVA6Cfg.CLEN-1:0]});
+      wdata_o[0] = cva6_cheri_pkg::apply_cap_load_filter(wdata_o[0], amo_cap_filter_i);
+    end else begin
+      wdata_o[0] = commit_instr_i[0].result;
+    end
 
     csr_op_o = ADD;  // this corresponds to a CSR NOP
     csr_wdata_o = {CVA6Cfg.REGLEN{1'b0}};

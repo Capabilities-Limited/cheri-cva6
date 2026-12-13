@@ -718,6 +718,7 @@ module cva6
   icache_drsp_t icache_dreq_cache_if_real;
 
   amo_req_t amo_req;
+  cva6_cheri_pkg::cap_load_filter_t amo_cap_filter;
   amo_resp_t amo_resp;
   logic sb_full;
 
@@ -1144,6 +1145,7 @@ module cva6
       .alu2_valid_i            (alu2_valid_id_ex),
       .amo_valid_commit_i      (amo_valid_commit),
       .amo_req_o               (amo_req),
+      .amo_cap_filter_o        (amo_cap_filter),
       .amo_resp_i              (amo_resp),
       // CoreV-X-Interface
       .x_valid_i               (x_issue_valid_id_ex),
@@ -1237,6 +1239,7 @@ module cva6
       .we_gpr_o              (we_gpr_commit_id),
       .we_fpr_o              (we_fpr_commit_id),
       .amo_resp_i            (amo_resp),
+      .amo_cap_filter_i      (amo_cap_filter),
       .pcc_i                 (commit_pcc),
       .pc_o                  (pc_commit),
       .dii_id_o              (dii_id_commit),
