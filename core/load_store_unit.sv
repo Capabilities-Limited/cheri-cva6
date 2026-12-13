@@ -1083,9 +1083,7 @@ module load_store_unit
   // new data arrives here
   lsu_ctrl_t lsu_req_i;
   logic lsu_req_ld_cap;
-  logic lsu_req_ld_allow_tag;
-  logic lsu_req_ld_allow_load_global;
-  logic lsu_req_ld_allow_load_mutable;
+  cva6_cheri_pkg::cap_load_filter_t lsu_req_ld_cap_filter;
   logic [CVA6Cfg.REGLEN-1:0] lsu_req_st_data;
   cva6_cheri_pkg::cap_reg_t lsu_req_check_cap;
   cva6_cheri_pkg::cap_reg_t lsu_req_st_data_cap;
@@ -1093,16 +1091,14 @@ module load_store_unit
     assign lsu_req_check_cap = fu_data_i.use_ddc ? ddc_i : fu_data_i.operand_a;
     assign lsu_req_st_data_cap = fu_data_i.operand_b;
     assign lsu_req_ld_cap = ((fu_data_i.fu == LOAD) && (fu_data_i.operation inside{ariane_pkg::LY})) || ((fu_data_i.fu == STORE) && fu_data_i.operation inside{ariane_pkg::AMO_LRY, ariane_pkg::AMO_SWAPY});
-    assign lsu_req_ld_allow_tag = lsu_req_check_cap.hperms.permit_load && lsu_req_check_cap.hperms.permit_cap && lsu_req_ld_cap;
-    assign lsu_req_ld_allow_load_global = lsu_req_check_cap.hperms.permit_load_global;
-    assign lsu_req_ld_allow_load_mutable = lsu_req_check_cap.hperms.permit_load_mutable;
+    assign lsu_req_ld_cap_filter.allow_tag = lsu_req_check_cap.hperms.permit_load && lsu_req_check_cap.hperms.permit_cap && lsu_req_ld_cap;
+    assign lsu_req_ld_cap_filter.allow_load_global = lsu_req_check_cap.hperms.permit_load_global;
+    assign lsu_req_ld_cap_filter.allow_load_mutable = lsu_req_check_cap.hperms.permit_load_mutable;
     assign lsu_req_st_data[CVA6Cfg.REGLEN-2:0] = lsu_req_st_data_cap[CVA6Cfg.REGLEN-2:0];
     assign lsu_req_st_data[CVA6Cfg.REGLEN-1] = lsu_req_st_data_cap.tag & lsu_req_check_cap.hperms.permit_store & lsu_req_check_cap.hperms.permit_cap & (lsu_req_check_cap.hperms.permit_store_level | lsu_req_st_data_cap.hperms.cap_level);
   end else begin
     assign lsu_req_ld_cap = 1'b0;
-    assign lsu_req_ld_allow_tag = 1'b0;
-    assign lsu_req_ld_allow_load_global = 1'b0;
-    assign lsu_req_ld_allow_load_mutable = 1'b0;
+    assign lsu_req_ld_cap_filter = '0;
     assign lsu_req_st_data = fu_data_i.operand_b;
   end
 
@@ -1125,9 +1121,7 @@ module load_store_unit
     1'b0,
     fu_data_i.rs1,
     fu_data_i.use_ddc,
-    lsu_req_ld_allow_tag,
-    lsu_req_ld_allow_load_global,
-    lsu_req_ld_allow_load_mutable
+    lsu_req_ld_cap_filter
   };
 
   lsu_bypass #(

@@ -184,9 +184,7 @@ module cva6
       logic                             is_speculative_load_miss;
       logic [REG_ADDR_SIZE-1:0]         rs1;
       logic                             use_ddc;
-      logic                             allow_tag;
-      logic                             allow_load_global;
-      logic                             allow_load_mutable;
+      cva6_cheri_pkg::cap_load_filter_t cap_load_filter;
     },
 
 
