@@ -185,8 +185,7 @@ module cva6
       logic [REG_ADDR_SIZE-1:0]         rs1;
       logic                             use_ddc;
       logic                             allow_tag;
-      logic                             allow_elevate;
-      logic                             allow_cap_level;
+      logic                             allow_load_global;
       logic                             allow_load_mutable;
     },
 
