@@ -348,7 +348,6 @@ package ariane_pkg;
     YHIW,
     YADDRW,
     YBNDSRW,
-    YBNDSRDW,
     YBNDSW,
     YBLD,
     YSUNSEAL,

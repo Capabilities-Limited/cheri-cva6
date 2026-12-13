@@ -1885,7 +1885,6 @@ module decoder
                       end else illegal_instr = 1'b1;
                     end else instruction_o.op = ariane_pkg::YMODEW;
                   end
-                  7'b011_0011: instruction_o.op = ariane_pkg::YBNDSRDW;
                   7'b000_0110: instruction_o.op = ariane_pkg::YEQ;
                   7'b000_1110: instruction_o.op = ariane_pkg::YSS;
                   7'b000_0111: instruction_o.op = ariane_pkg::YSUNSEAL;

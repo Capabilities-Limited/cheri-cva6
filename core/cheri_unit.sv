@@ -255,7 +255,7 @@ module cheri_unit
       end
       // CSetBounds, CSetBoundsExact, CSetBoundsImm,
       // CRepresentableAlignmentMask
-      ariane_pkg::YBNDSRW, ariane_pkg::YBNDSRDW, ariane_pkg::YBNDSW, ariane_pkg::YAMASK: begin
+      ariane_pkg::YBNDSRW, ariane_pkg::YBNDSW, ariane_pkg::YAMASK: begin
         automatic cap_reg_set_bounds_ret_t res_set_bounds;
         res_set_bounds =
             set_cap_reg_bounds(operand_a, operand_a_address, {1'b0, operand_b_address});
