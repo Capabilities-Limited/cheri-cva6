@@ -290,7 +290,7 @@ package cva6_cheri_pkg;
     ap.permit_cap = (ap.permit_load || ap.permit_store) ? ap.permit_cap : 0;
     ap.permit_load_global = (ap.permit_cap && ap.permit_load) ? ap.permit_load_global : 0;
     ap.permit_load_mutable = (ap.permit_cap && ap.permit_load) ? ap.permit_load_mutable : 0;
-    ap.permit_store_level = ap.permit_cap ? ap.permit_store_level : 0;
+    ap.permit_store_level = (ap.permit_cap && ap.permit_store) ? ap.permit_store_level : 0;
     ap.access_sys_regs = p.permit_execute ? p.access_sys_regs : 0;
     return ap;
   endfunction
