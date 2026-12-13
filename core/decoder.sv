@@ -1861,7 +1861,7 @@ module decoder
                       // Pointer-Arithmetic Instructions
                       // ------------------------------------
                       5'b00000: instruction_o.op = ariane_pkg::YMV;
-                      default:  instruction_o.op = ariane_pkg::YADD;
+                      default:  instruction_o.op = ariane_pkg::ADD;
                     endcase
                   end
                   7'b000_1011: instruction_o.op = ariane_pkg::YADDRW;
@@ -1937,7 +1937,7 @@ module decoder
                 instruction_o.rs1 = instr.itype.rs1;
                 instruction_o.rd = instr.itype.rd;
                 instruction_o.fu = CLU;
-                instruction_o.op = ariane_pkg::YADD;
+                instruction_o.op = ariane_pkg::ADD;
               end
               3'b001: begin  // LY
                 instruction_o.fu = LOAD;
