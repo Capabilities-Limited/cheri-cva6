@@ -902,6 +902,9 @@ package cva6_cheri_pkg;
         res.hperms.permit_load_mutable = 1'b0;
         res.hperms.permit_store = 1'b0;
       end
+      // Legalise the arch perms, in case we cleared a permission
+      // that another permission depends on.
+      res.hperms = legalize_arch_perms(res.hperms);
     end
     return res;
   endfunction
