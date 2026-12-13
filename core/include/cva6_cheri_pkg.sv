@@ -878,4 +878,32 @@ package cva6_cheri_pkg;
     return cap_cbounds;
   endfunction
   //TODO-cheri(ninolomata): Wrappers for the CHERI API standard
+
+  /* Load-side filtering types and helpers */
+  typedef struct packed {
+    logic allow_tag;
+    logic allow_load_global;
+    logic allow_load_mutable;
+  } cap_load_filter_t;
+
+  function automatic cap_reg_t apply_cap_load_filter(cap_reg_t cap, cap_load_filter_t filter);
+    cap_reg_t res = cap;
+    if (!filter.allow_tag) begin
+      res.tag = 1'b0;
+    end
+    if (res.tag) begin
+      if (!filter.allow_load_global) begin
+        res.hperms.cap_level = 1'b0;
+        if (res.otype == UNSEALED_CAP) begin
+          res.hperms.permit_load_global = 1'b0;
+        end
+      end
+      if (!filter.allow_load_mutable && res.otype == UNSEALED_CAP) begin
+        res.hperms.permit_load_mutable = 1'b0;
+        res.hperms.permit_store = 1'b0;
+      end
+    end
+    return res;
+  endfunction
+
 endpackage

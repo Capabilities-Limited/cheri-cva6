@@ -106,9 +106,7 @@ module load_unit
     logic [CVA6Cfg.TRANS_ID_BITS-1:0] trans_id;  // scoreboard identifier
     logic [CVA6Cfg.VLEN-1:0] vaddr;  // virtual address
     fu_op operation;  // type of load
-    logic allow_tag;
-    logic allow_load_global;
-    logic allow_load_mutable;
+    cva6_cheri_pkg::cap_load_filter_t cap_load_filter;  // Action to take on loaded cap
   } ldbuf_t;
 
   // additionally add a buffer for information that also needs to be
@@ -233,12 +231,7 @@ module load_unit
   assign req_port_o.cbo_op = ariane_pkg::CBO_NONE;
   // compose the load buffer write data, control is handled in the FSM
   assign ldbuf_wdata = {
-    lsu_ctrl_i.trans_id,
-    lsu_ctrl_i.vaddr,
-    lsu_ctrl_i.operation,
-    lsu_ctrl_i.allow_tag,
-    lsu_ctrl_i.allow_load_global,
-    lsu_ctrl_i.allow_load_mutable
+    lsu_ctrl_i.trans_id, lsu_ctrl_i.vaddr, lsu_ctrl_i.operation, lsu_ctrl_i.cap_load_filter
   };
   if (CVA6Cfg.CheriPresent) begin
     assign ldbuf_tlb_info_wdata = {allow_tag_mmu_i};
@@ -299,7 +292,7 @@ module load_unit
   assign stall_ni = (inflight_stores || not_commit_time) && (paddr_ni && CVA6Cfg.NonIdemPotenceEn);
   assign cap_translation_req = (CVA6Cfg.CheriPresent) ? lsu_ctrl_i.operation inside {ariane_pkg::LY} : 1'b0;
 
-  assign translation_req_is_cap_o = cap_translation_req & lsu_ctrl_i.allow_tag;
+  assign translation_req_is_cap_o = cap_translation_req & lsu_ctrl_i.cap_load_filter.allow_tag;
 
   // ---------------
   // Load Control
@@ -676,23 +669,10 @@ module load_unit
       end
     endcase
     if (CVA6Cfg.CheriPresent) begin
-      if (!ldbuf_rdata.allow_tag || !ldbuf_tlb_info_rdata.allow_tag_mmu) begin
-        result_o[CVA6Cfg.REGLEN-1] = 1'b0;
-      end
-      if (result_o[CVA6Cfg.REGLEN-1]) begin
-        automatic cva6_cheri_pkg::cap_reg_t result_cap = result_o;
-        if (!ldbuf_rdata.allow_load_global) begin
-          result_cap.hperms.cap_level = 1'b0;
-          if (result_cap.otype == cva6_cheri_pkg::UNSEALED_CAP) begin
-            result_cap.hperms.permit_load_global = 1'b0;
-          end
-        end
-        if (!ldbuf_rdata.allow_load_mutable && result_cap.otype == cva6_cheri_pkg::UNSEALED_CAP) begin
-          result_cap.hperms.permit_load_mutable = 1'b0;
-          result_cap.hperms.permit_store = 1'b0;
-        end
-        result_o = result_cap;
-      end
+      automatic cva6_cheri_pkg::cap_load_filter_t load_filter;
+      load_filter = ldbuf_rdata.cap_load_filter;
+      if (!ldbuf_tlb_info_rdata.allow_tag_mmu) load_filter.allow_tag = 1'b0;
+      result_o = cva6_cheri_pkg::apply_cap_load_filter(result_o, load_filter);
     end
   end
   // end result mux fast
