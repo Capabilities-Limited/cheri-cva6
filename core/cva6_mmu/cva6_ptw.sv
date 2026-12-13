@@ -733,7 +733,7 @@ module cva6_ptw
         tlb_update_vmid_q <= '0;
       end
       if (CVA6Cfg.CheriPresent) begin
-        cheri_error_q <= 2'b0;
+        cheri_error_q <= 1'b0;
       end
     end else begin
       state_q           <= state_d;
