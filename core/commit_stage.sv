@@ -162,7 +162,7 @@ module commit_stage
   // The LR, SC or AMO at the head of the commit stage failed in the data cache (bus error or
   // uncorrectable ECC error): it is not committed and raises a HARDWARE_ERROR exception instead.
   logic amo_error;
-  assign amo_error = CVA6Cfg.RVA && instr_0_is_amo && amo_resp_i.ack && amo_resp_i.error;
+  assign amo_error = (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && instr_0_is_amo && amo_resp_i.ack && amo_resp_i.error;
   // -------------------
   // Commit Instruction
   // -------------------
@@ -179,7 +179,7 @@ module commit_stage
     commit_lsu_o = 1'b0;
     commit_csr_o = 1'b0;
     // amos will commit on port 0
-    if (CVA6Cfg.RVA && amo_resp_i.ack) begin
+    if ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_resp_i.ack) begin
       wdata_o[0] = cva6_cheri_pkg::cap_mem_to_cap_reg({amo_resp_i.cap_vld,
                                                        amo_resp_i.result[CVA6Cfg.CLEN-1:0]});
       wdata_o[0] = cva6_cheri_pkg::apply_cap_load_filter(wdata_o[0], amo_cap_filter_i);
@@ -223,7 +223,7 @@ module commit_stage
         end
 
         // check whether the instruction we retire was a store
-        if (commit_instr_i[0].fu == STORE && !(CVA6Cfg.RVA && instr_0_is_amo)) begin
+        if (commit_instr_i[0].fu == STORE && !((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && instr_0_is_amo)) begin
           // check if the LSU is ready to accept another commit entry (e.g.: a non-speculative store)
           if (commit_lsu_ready_i) begin
             commit_lsu_o = 1'b1;
@@ -336,7 +336,7 @@ module commit_stage
         // ------------------
         // AMO
         // ------------------
-        if (CVA6Cfg.RVA && instr_0_is_amo) begin
+        if ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && instr_0_is_amo) begin
           // AMO finished
           commit_ack_o[0] = amo_resp_i.ack;
           // flush the pipeline
@@ -368,7 +368,7 @@ module commit_stage
                                 && !halt_i
                                 && !(commit_instr_i[0].fu inside {CSR})
                                 && !flush_dcache_i
-                                && !(CVA6Cfg.RVA && instr_0_is_amo)
+                                && !((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && instr_0_is_amo)
                                 && !single_step_i) begin
         // only if the first instruction didn't throw an exception and this instruction won't throw an exception
         // and the functional unit is of type ALU, LOAD, CTRL_FLOW, MULT, FPU or FPU_VEC

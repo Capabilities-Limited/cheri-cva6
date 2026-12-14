@@ -247,7 +247,7 @@ module wt_dcache_missunit
 
   // if size = 32bit word, select appropriate offset, replicate for openpiton...
 
-  if (CVA6Cfg.RVA) begin
+  if (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) begin
     if (CVA6Cfg.IS_XLEN64 && CVA6Cfg.CheriPresent) begin : gen_amo_128b_data
       always_comb begin : gen_replicate_amo_data_a
         case (amo_req_i.size)
@@ -304,7 +304,7 @@ module wt_dcache_missunit
   end
 
   always_comb begin
-    if (CVA6Cfg.RVA) begin
+    if (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) begin
       /* if (CVA6Cfg.IS_XLEN64) begin
         if (amo_req_i.size == 3'b010) begin
           amo_data = amo_data_a;
@@ -345,7 +345,7 @@ module wt_dcache_missunit
     assign amo_sign_bit = '0;
     assign amo_shifted_data = '0;
   end
-  if (CVA6Cfg.RVA) begin
+  if (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) begin
     // note: openpiton returns a full cacheline!
     if (CVA6Cfg.NOCType == config_pkg::NOC_TYPE_AXI4_ATOP) begin : gen_axi_rtrn_mux
       if (CVA6Cfg.AxiDataWidth > 64) begin
@@ -385,15 +385,15 @@ module wt_dcache_missunit
   end
 
   // outgoing memory requests (AMOs are always uncached)
-  assign mem_data_o.tid = (CVA6Cfg.RVA && amo_sel) ? AmoTxId : miss_id_i[miss_port_idx];
-  assign mem_data_o.nc = (CVA6Cfg.RVA && amo_sel) ? 1'b1 : miss_nc_i[miss_port_idx];
-  assign mem_data_o.way = (CVA6Cfg.RVA && amo_sel) ? '0 : repl_way;
-  assign mem_data_o.data = (CVA6Cfg.RVA && amo_sel) ? amo_data : miss_wdata_i[miss_port_idx];
-  assign mem_data_o.user = (CVA6Cfg.RVA && amo_sel) ? amo_user : miss_wuser_i[miss_port_idx];
-  assign mem_data_o.size = (CVA6Cfg.RVA && amo_sel) ? amo_req_i.size : miss_size_i[miss_port_idx];
-  assign mem_data_o.amo_op = (CVA6Cfg.RVA && amo_sel) ? amo_req_i.amo_op : AMO_NONE;
+  assign mem_data_o.tid = ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_sel) ? AmoTxId : miss_id_i[miss_port_idx];
+  assign mem_data_o.nc = ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_sel) ? 1'b1 : miss_nc_i[miss_port_idx];
+  assign mem_data_o.way = ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_sel) ? '0 : repl_way;
+  assign mem_data_o.data = ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_sel) ? amo_data : miss_wdata_i[miss_port_idx];
+  assign mem_data_o.user = ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_sel) ? amo_user : miss_wuser_i[miss_port_idx];
+  assign mem_data_o.size = ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_sel) ? amo_req_i.size : miss_size_i[miss_port_idx];
+  assign mem_data_o.amo_op = ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_sel) ? amo_req_i.amo_op : AMO_NONE;
 
-  assign tmp_paddr         = (CVA6Cfg.RVA && amo_sel) ? amo_req_i.operand_a[CVA6Cfg.PLEN-1:0] : miss_paddr_i[miss_port_idx];
+  assign tmp_paddr         = ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_sel) ? amo_req_i.operand_a[CVA6Cfg.PLEN-1:0] : miss_paddr_i[miss_port_idx];
   assign mem_data_o.paddr = paddrSizeAlign(tmp_paddr, mem_data_o.size);
 
   ///////////////////////////////////////////////////////
@@ -451,12 +451,12 @@ module wt_dcache_missunit
           end
         end
         DCACHE_ATOMIC_ACK: begin
-          if (CVA6Cfg.RVA) begin
+          if (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) begin
             if (amo_req_q) begin
               amo_ack = 1'b1;
               // need to set SC backoff counter if
               // this op failed
-              if (amo_req_i.amo_op == AMO_SC) begin
+              if (CVA6Cfg.RVZalrsc && amo_req_i.amo_op == AMO_SC) begin
                 if (amo_resp_o.result > 0) begin
                   sc_fail = 1'b1;
                 end else begin
@@ -549,7 +549,7 @@ module wt_dcache_missunit
           end else begin
             state_d = DRAIN;
           end
-        end else if (CVA6Cfg.RVA && amo_req_i.req) begin
+        end else if ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && amo_req_i.req) begin
           if (wbuffer_empty_i && !mshr_vld_q) begin
             state_d = AMO;
           end else begin
@@ -639,7 +639,7 @@ module wt_dcache_missunit
       //////////////////////////////////
       // send out amo op request
       AMO: begin
-        if (CVA6Cfg.RVA) begin
+        if (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) begin
           mem_data_o.rtype = DCACHE_ATOMIC_REQ;
           amo_sel          = 1'b1;
           // if this is an LR, we need to consult the backoff counter
@@ -654,7 +654,7 @@ module wt_dcache_missunit
       //////////////////////////////////
       // block and wait until AMO OP returns
       AMO_WAIT: begin
-        if (CVA6Cfg.RVA) begin
+        if (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) begin
           amo_sel = 1'b1;
           if (amo_ack) begin
             amo_resp_o.ack = 1'b1;
