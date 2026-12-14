@@ -185,10 +185,13 @@ module load_store_unit
     output logic      [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data_o,
     output logic                         sdtrig_lsu_is_load_o,
     output logic                         sdtrig_lsu_is_store_o,
+    // access size of the request, as extract_transfer_size encodes it
+    output logic      [               2:0] sdtrig_lsu_size_o,
     input  exception_t                   sdtrig_lsu_ex_i,
     // Trigger module: load data match point
     output logic                         sdtrig_ld_valid_o,
     output logic      [CVA6Cfg.XLEN-1:0] sdtrig_ld_data_o,
+    output logic      [               2:0] sdtrig_ld_size_o,
     input  exception_t                   sdtrig_ld_ex_i
 );
 
@@ -261,6 +264,7 @@ module load_store_unit
   logic                             ld_valid;
   logic [CVA6Cfg.TRANS_ID_BITS-1:0] ld_trans_id;
   logic [       CVA6Cfg.REGLEN-1:0] ld_result;
+  logic [                      2:0] ld_size, load_size;
   logic                             st_valid;
   logic                             st_is_actually_lr;
   logic [CVA6Cfg.TRANS_ID_BITS-1:0] st_trans_id;
@@ -306,6 +310,7 @@ module load_store_unit
     assign sdtrig_lsu_valid_o = lsu_ctrl.valid && (lsu_ctrl.fu inside {LOAD, STORE});
     assign sdtrig_lsu_vaddr_o = lsu_ctrl.vaddr;
     assign sdtrig_lsu_data_o = lsu_ctrl.data[CVA6Cfg.XLEN-1:0];
+    assign sdtrig_lsu_size_o = extract_transfer_size(lsu_ctrl.operation);
     assign sdtrig_lsu_is_load_o = (lsu_ctrl.fu == LOAD) ||
         (CVA6Cfg.RVA && is_amo(lsu_ctrl.operation) && !is_amo_sc(lsu_ctrl.operation));
     assign sdtrig_lsu_is_store_o = (lsu_ctrl.fu == STORE) &&
@@ -316,6 +321,7 @@ module load_store_unit
     assign sdtrig_lsu_valid_o = 1'b0;
     assign sdtrig_lsu_vaddr_o = '0;
     assign sdtrig_lsu_data_o = '0;
+    assign sdtrig_lsu_size_o = '0;
     assign sdtrig_lsu_is_load_o = 1'b0;
     assign sdtrig_lsu_is_store_o = 1'b0;
     assign pre_mmu_exception = cheri_exception.valid ? cheri_exception : misaligned_exception;
@@ -695,6 +701,7 @@ module load_store_unit
       .trans_id_o              (ld_trans_id),
       .result_o                (ld_result),
       .ex_o                    (ld_ex),
+      .size_o                  (ld_size),
       // MMU port
       .translation_req_o       (ld_translation_req),
       .translation_req_is_cap_o(ld_translation_req_is_cap),
@@ -726,13 +733,13 @@ module load_store_unit
   // can be tuned to trade-off IPC vs. cycle time
 
   shift_reg #(
-      .dtype(logic [$bits({ld_valid, ld_trans_id, ld_result, ld_ex}) - 1:0]),
+      .dtype(logic [$bits({ld_valid, ld_trans_id, ld_result, ld_ex, ld_size}) - 1:0]),
       .Depth(CVA6Cfg.NrLoadPipeRegs)
   ) i_pipe_reg_load (
       .clk_i,
       .rst_ni,
-      .d_i({ld_valid, ld_trans_id, ld_result, ld_ex}),
-      .d_o({load_valid_o, load_trans_id_o, load_result_o, load_exception})
+      .d_i({ld_valid, ld_trans_id, ld_result, ld_ex, ld_size}),
+      .d_o({load_valid_o, load_trans_id_o, load_result_o, load_exception, load_size})
   );
 
   // Load data trigger: the result is compared as it leaves the output
@@ -743,6 +750,7 @@ module load_store_unit
   if (CVA6Cfg.SdtrigMcontrol6LoadData) begin : gen_sdtrig_ld
     assign sdtrig_ld_valid_o = load_valid_o && !load_exception.valid;
     assign sdtrig_ld_data_o  = load_result_o[CVA6Cfg.XLEN-1:0];
+    assign sdtrig_ld_size_o  = load_size;
     always_comb begin
       load_exception_o = load_exception;
       if (sdtrig_ld_valid_o && sdtrig_ld_ex_i.timing) load_exception_o = sdtrig_ld_ex_i;
@@ -750,6 +758,7 @@ module load_store_unit
   end else begin : gen_no_sdtrig_ld
     assign sdtrig_ld_valid_o = 1'b0;
     assign sdtrig_ld_data_o  = '0;
+    assign sdtrig_ld_size_o  = '0;
     assign load_exception_o  = load_exception;
   end
 

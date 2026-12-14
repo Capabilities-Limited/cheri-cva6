@@ -44,6 +44,13 @@ An ``mcontrol6`` trigger is compared where the value it looks at is known:
 * load data: on the load result, as it leaves the LSU output register, and on
   the value an AMO or ``lr`` returns when it commits.
 
+A data match (``select`` = 1) on an access of N bits compares only the lower N
+bits of the value and of ``tdata2``: a byte load is compared as the byte
+loaded, not as the value sign-extended into its register, and a byte store as
+the byte stored. The mask match types keep ``tdata2`` whole, as its halves are
+the mask and the value. An execute data match on a compressed instruction is a
+16-bit access.
+
 A match does not change the state of the trigger module. It becomes an
 exception that travels with its instruction in the scoreboard, and names the
 triggers that matched (``exception_t.sdtrig_hit``). Only when the commit stage

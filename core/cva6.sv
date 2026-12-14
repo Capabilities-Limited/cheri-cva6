@@ -682,10 +682,12 @@ module cva6
   logic sdtrig_lsu_valid, sdtrig_lsu_is_load, sdtrig_lsu_is_store;
   logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr;
   logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data;
+  logic [2:0] sdtrig_lsu_size;
   exception_t sdtrig_lsu_ex;
   // load data match point
   logic sdtrig_ld_valid;
   logic [CVA6Cfg.XLEN-1:0] sdtrig_ld_data;
+  logic [2:0] sdtrig_ld_size;
   exception_t sdtrig_ld_ex;
   logic sdtrig_amo_valid;
   exception_t sdtrig_amo_ex;
@@ -1238,9 +1240,11 @@ module cva6
       .sdtrig_lsu_data_o            (sdtrig_lsu_data),
       .sdtrig_lsu_is_load_o         (sdtrig_lsu_is_load),
       .sdtrig_lsu_is_store_o        (sdtrig_lsu_is_store),
+      .sdtrig_lsu_size_o            (sdtrig_lsu_size),
       .sdtrig_lsu_ex_i              (sdtrig_lsu_ex),
       .sdtrig_ld_valid_o            (sdtrig_ld_valid),
       .sdtrig_ld_data_o             (sdtrig_ld_data),
+      .sdtrig_ld_size_o             (sdtrig_ld_size),
       .sdtrig_ld_ex_i               (sdtrig_ld_ex)
   );
 
@@ -1438,12 +1442,15 @@ module cva6
       .sdtrig_lsu_data_i                  (sdtrig_lsu_data),
       .sdtrig_lsu_is_load_i               (sdtrig_lsu_is_load),
       .sdtrig_lsu_is_store_i              (sdtrig_lsu_is_store),
+      .sdtrig_lsu_size_i                  (sdtrig_lsu_size),
       .sdtrig_lsu_ex_o                    (sdtrig_lsu_ex),
       .sdtrig_ld_valid_i                  (sdtrig_ld_valid),
       .sdtrig_ld_data_i                   (sdtrig_ld_data),
+      .sdtrig_ld_size_i                   (sdtrig_ld_size),
       .sdtrig_ld_ex_o                     (sdtrig_ld_ex),
       .sdtrig_amo_valid_i                 (sdtrig_amo_valid),
       .sdtrig_amo_data_i                  (amo_resp.result[CVA6Cfg.XLEN-1:0]),
+      .sdtrig_amo_size_i                  (ariane_pkg::extract_transfer_size(commit_instr_id_commit[0].op)),
       .sdtrig_amo_ex_o                    (sdtrig_amo_ex),
       .sdtrig_commit_std_exception_valid_o(sdtrig_commit_std_exception_valid),
       .sdtrig_commit_icount_valid_o       (sdtrig_commit_icount_valid),

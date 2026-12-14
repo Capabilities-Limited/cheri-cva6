@@ -265,10 +265,12 @@ module ex_stage
     output logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data_o,
     output logic sdtrig_lsu_is_load_o,
     output logic sdtrig_lsu_is_store_o,
+    output logic [2:0] sdtrig_lsu_size_o,
     input exception_t sdtrig_lsu_ex_i,
     // Trigger module: load data match point - TRIGGER MODULE
     output logic sdtrig_ld_valid_o,
     output logic [CVA6Cfg.XLEN-1:0] sdtrig_ld_data_o,
+    output logic [2:0] sdtrig_ld_size_o,
     input exception_t sdtrig_ld_ex_i
 );
 
@@ -661,9 +663,11 @@ module ex_stage
       .sdtrig_lsu_data_o,
       .sdtrig_lsu_is_load_o,
       .sdtrig_lsu_is_store_o,
+      .sdtrig_lsu_size_o,
       .sdtrig_lsu_ex_i,
       .sdtrig_ld_valid_o,
       .sdtrig_ld_data_o,
+      .sdtrig_ld_size_o,
       .sdtrig_ld_ex_i
   );
 
