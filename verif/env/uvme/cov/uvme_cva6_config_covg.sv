@@ -45,8 +45,11 @@ covergroup cg_cva6_config(string name) with function sample(cva6_cfg_t CVA6Cfg);
    cp_CExtEn : coverpoint CVA6Cfg.RVC {
       bins CExtEn ={1};
    }
-   cp_AExtEn : coverpoint CVA6Cfg.RVA {
-      bins AExtEn ={0};
+   cp_ZalrscEn : coverpoint CVA6Cfg.RVZalrsc {
+      bins ZalrscEn ={0};
+   }
+   cp_ZaamoEn : coverpoint CVA6Cfg.RVZaamo {
+      bins ZaamoEn ={0};
    }
    cp_BExtEn : coverpoint CVA6Cfg.RVB {
       bins BExtEn ={1};

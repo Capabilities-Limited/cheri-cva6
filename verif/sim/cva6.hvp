@@ -1539,8 +1539,11 @@ plan "CVA6 Verification Master Plan";
         description = "CVA6 Sanity features";
         feature Configuration;
             description = "RTL configuration";
-            measure Group AExtEn;
-                source = "group instance: uvme_cva6_pkg.uvme_cva6_pkg.config_cg.cp_AExtEn";
+            measure Group ZalrscEn;
+                source = "group instance: uvme_cva6_pkg.uvme_cva6_pkg.config_cg.cp_ZalrscEn";
+            endmeasure
+            measure Group ZaamoEn;
+                source = "group instance: uvme_cva6_pkg.uvme_cva6_pkg.config_cg.cp_ZaamoEn";
             endmeasure
             measure Group AxiAddrWidth;
                 source = "group instance: uvme_cva6_pkg.uvme_cva6_pkg.config_cg.cp_AxiAddrWidth";
