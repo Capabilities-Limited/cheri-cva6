@@ -197,7 +197,9 @@ module issue_stage
     // Information dedicated to RVFI - RVFI
     output logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.XLEN-1:0] rvfi_rs2_o,
     // Original instruction bits for AES
-    output logic [5:0] orig_instr_aes_bits
+    output logic [5:0] orig_instr_aes_bits,
+    // Trigger module: the execute triggers whose breakpoint comes before a PCC fault - CSR
+    input logic [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_exec_addr_prio_i
 );
   // ---------------------------------------------------
   // Scoreboard (SB) <-> Issue and Read Operands (IRO)
@@ -258,6 +260,7 @@ module issue_stage
       .issue_instr_valid_o     (issue_instr_valid_sb_iro),
       .issue_ack_i             (issue_ack_iro_sb),
       .issue_pcc_ex_i          (issue_pcc_ex),
+      .sdtrig_exec_addr_prio_i,
       .backend_empty_o         (backend_empty),
       .fwd_o                   (fwd),
       .resolved_branch_i       (resolved_branch_i),

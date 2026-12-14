@@ -73,6 +73,9 @@ module trigger_module
     // The instruction bits are known: the fetch did not fault
     input logic [CVA6Cfg.NrIssuePorts-1:0] exec_instr_valid_i,
     output exception_t [CVA6Cfg.NrIssuePorts-1:0] exec_ex_o,
+    // The execute triggers whose breakpoint comes before a PCC fault: those of a
+    // group of execute address triggers only. Set from the trigger configuration.
+    output logic [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] exec_addr_prio_o,
 
     // Load/store address and store data match point
     input logic lsu_valid_i,
@@ -382,6 +385,32 @@ CVA6Cfg.NrCommitPorts
         end
       end
       exec_ex_o[n] = resolve(matched, CVA6Cfg.XLEN'(exec_pc_i[n]), 1'b0);
+    end
+  end
+
+  // An execute address breakpoint comes before the faults of the fetch, the PCC
+  // fault included, and an execute data breakpoint after them. A chain has the
+  // priority of its lowest trigger: a group with an execute data trigger has
+  // the priority of an execute data match.
+  always_comb begin : execute_priority
+    logic [NrTriggers-1:0] group;
+    logic group_data;
+    exec_addr_prio_o = '0;
+    group = '0;
+    group_data = 1'b0;
+    for (int i = 0; i < NrTriggers; i++) begin
+      if (trigger_type_q[i] == 4'd6) begin
+        group[i] = 1'b1;
+        group_data |= trigger_32_tdata1_q[i].mc6_type.select;
+        if (!mc6_chain[i]) begin
+          if (!group_data) exec_addr_prio_o |= group;
+          group = '0;
+          group_data = 1'b0;
+        end
+      end else begin
+        group = '0;
+        group_data = 1'b0;
+      end
     end
   end
 
