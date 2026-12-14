@@ -1,13 +1,13 @@
 # CHERI debugging support
 
 `COREV_APU` supports CHERI-aware debugging via Sdext (Sdtrig is still a work-in-progress).
-To enable this, once the core has been programmed onto the FPGA, you can connect via OpenOCD (using [cva6-rvy-099](https://github.com/Capabilities-Limited/openocd/tree/cva6-rvy-099), which can be built with cheribuild as `./cheribuild.py rvy-openocd`) e.g. as follows:
+To enable this, once the core has been programmed onto the FPGA, you can connect via OpenOCD (using [cva6-rvy-0910](https://github.com/Capabilities-Limited/openocd/tree/cva6-rvy-0910), which can be built with cheribuild as `./cheribuild.py rvy-openocd`) e.g. as follows:
 
 ```
 openocd -f corev_apu/fpga/ariane.cfg
 ```
 
-You can then connect via GDB (using [rvy-099-wip](https://github.com/Capabilities-Limited/cheri-alliance-gdb/tree/rvy-099-wip), which can be built via cheribuild as `./cheribuild.py rvy-gdb`) as follows:
+You can then connect via GDB (using [rvy-0910-wip](https://github.com/Capabilities-Limited/cheri-alliance-gdb/tree/rvy-0910-wip), which can be built via cheribuild as `./cheribuild.py rvy-gdb`) as follows:
 
 ```
 gdb <any RVY ELF file> # An ELF file is required to infer the correct arch

@@ -29,6 +29,8 @@ From the specification, the following are required of the program buffer when im
 - "`hartinfo.datasize` is at least 1 and `hartinfo.dataaccess` is 0": :warning: This is not the case for CVA6, which sets `hartinfo.dataaccess` to be 1, since the debug module is memory mapped. However, this is in the process of being changed as a [PR][dataaccess-pr] to the spec. `datasize` is 2.
 - "`abstractcs.progbufsize` is at least 4 if `dmstatus.impebreak` is 1 or at least 5 if `dmstatus.impebreak` is 0": [`progbufsize`][progbufsize] is 8 and [`dmstatus.impebreak`][dmstatus] is 0.
 
+:warning: some of these requirements are out of date. CVA6 will be a case study for updating the RVY debug spec with recommendations.
+
 ## Debug mode entry
 
 The core can enter debug mode as a result of:
@@ -103,16 +105,15 @@ The behaviour is implemented in [csr_regfile.sv][csr-regfile].
 
 The [debug ROM][debug-rom] is extended for RVY in the following ways:
 - Entry points are added for the different possibilities described in [Debug mode entry](#debug-mode-entry).
-- `ymodeswy` and `ymodeswi` instructions are added according to the requirements that CSR saves and restores must be in capmode (to ensure CHERI metadata is fully transferred) and memory accesses must be in intmode (to use DDC and allow dereference via x0 for the one scratch case :warning: Use of DDC is currently unnecessary due to the disabling of CHERI memory checks in debug mode)
+- The debug ROM code itself is modified to use capabilities for its memory accesses.
 - Stores to the debug module are added to record the Pointer Mode indicated by the entry point for re-entry cases.
 - Exception handlers restore the indicated Pointer Mode before ebreak, so that the re-entry handler will save the required mode.
-- Code is added to install the required Pointer Mode (intmode after reset, otherwise whatever the last progbuf program finished in) based on reading flags from the debug module on the path to `whereto`, e.g. to enter the program buffer.
 
 ## Debug module
 
 The debug module has added state in [dm_mem.sv][dm-mem] for the Pointer Mode each hart last finished the program buffer in, either via an exception or ebreak.
 Due to the scarce registers available in the debug ROM, different addresses rather than different store values are used to differentiate intmode (offset 0x120) from capmode (offset 0x128).
-The debug module indicates whether the last mode was intmode in bit 2 of the value read in flags.
+The debug module generates a ymodeswi if required in between the abstract command buffer and the progbuf.
 
 [debug-user]: ../05_cva6_apu/cheri_debug.md
 [rvy-debug-spec]: https://github.com/riscv/riscv-cheri/releases/download/v0.9.10.1-ar20261013/riscv-cheri-debug-0.9.10.1-ar20261013.pdf
