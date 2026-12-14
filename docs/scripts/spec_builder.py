@@ -183,6 +183,14 @@ def main():
                 fout.write(_format_parameter_adoc(name, value))
             for name, parameter in parameters.items():
                 fout.write(_format_parameter_adoc(name, parameter.value))
+            # RVA is not a user parameter any more: it is the A extension of misa,
+            # which needs both Zalrsc and Zaamo. The docs still test {RVA}.
+            fout.write(
+                _format_parameter_adoc(
+                    "RVA",
+                    parameters["RVZalrsc"].value and parameters["RVZaamo"].value,
+                )
+            )
         print(f"File {args.gen_config} written")
 
     # Ports
