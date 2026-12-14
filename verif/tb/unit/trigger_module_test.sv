@@ -66,6 +66,7 @@ module trigger_module_test;
   logic [TestCfg.NrIssuePorts-1:0][TestCfg.VLEN-1:0] exec_pc;
   logic [TestCfg.NrIssuePorts-1:0][31:0] exec_instr;
   exception_t [TestCfg.NrIssuePorts-1:0] exec_ex;
+  logic [3:0] exec_addr_prio;
   logic lsu_valid, lsu_is_load, lsu_is_store;
   logic [TestCfg.VLEN-1:0] lsu_vaddr;
   logic [XLEN-1:0] lsu_data;
@@ -107,6 +108,7 @@ module trigger_module_test;
       .exec_instr_i(exec_instr),
       .exec_instr_valid_i('1),
       .exec_ex_o(exec_ex),
+      .exec_addr_prio_o(exec_addr_prio),
       .lsu_valid_i(lsu_valid),
       .lsu_vaddr_i(lsu_vaddr),
       .lsu_data_i(lsu_data),
@@ -232,6 +234,7 @@ module trigger_module_test;
     #0.1;
     check(exec_ex[0].valid && exec_ex[0].cause == riscv::BREAKPOINT && exec_ex[0].sdtrig_hit == 4'b0001,
           "execute address match on port 0");
+    check(exec_addr_prio == 4'b0001, "an execute address breakpoint comes before a PCC fault");
     check(exec_ex[0].tval == 'h8000_1000, "execute address match reports the pc in tval");
     check(!exec_ex[1].valid, "port 1 does not match");
     exec_pc[0] = 'h8000_0ffc;
@@ -269,6 +272,7 @@ module trigger_module_test;
     exec_instr[0] = 32'h0000_4505;
     #0.1;
     check(exec_ex[0].valid && exec_ex[0].sdtrig_hit == 4'b0010, "execute data match");
+    check(exec_addr_prio == 4'b0000, "an execute data breakpoint comes after a PCC fault");
     // a compressed instruction is a 16-bit access: only the lower 16 bits of tdata2 count
     program_trig(1, MC6 | SELECT | M | EXEC, 64'hffff_4505);
     #0.1;
@@ -350,6 +354,7 @@ module trigger_module_test;
     exec_instr[0] = 32'h13;
     #0.1;
     check(exec_ex[0].valid && exec_ex[0].sdtrig_hit == 4'b0011, "chain fires when both match");
+    check(exec_addr_prio == 4'b0000, "a chain with an execute data trigger has its priority");
     exec_instr[0] = 32'h33;
     #0.1;
     check(!exec_ex[0].valid, "chain does not fire when one does not match");

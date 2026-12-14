@@ -58,10 +58,19 @@ takes that exception are the ``hit`` bits set and the action taken. A match on
 an instruction that is flushed, for example on the wrong path of a branch, has
 no effect.
 
-The breakpoint of an execute trigger comes before any exception of the fetch
-or of the PCC check. The breakpoint of a load/store address or store data
-trigger is raised before translation: the access never reaches memory, and it
-comes before misaligned, CHERI, page and access faults.
+The breakpoint of an execute address trigger comes before any exception of
+the fetch, the PCC fault included. The breakpoint of an execute data trigger
+comes after them: an instruction whose fetch faults has no instruction bits
+to compare, and a PCC fault replaces the breakpoint. A chain has the priority
+of its lowest trigger, so a chain with an execute data trigger gives way to a
+PCC fault. Both come before an illegal instruction exception. The PCC check is
+made at issue, so the trigger module tells the scoreboard which triggers have
+the priority of an execute address match (``exec_addr_prio_o``, from the
+trigger configuration).
+
+The breakpoint of a load/store address or store data trigger is raised before
+translation: the access never reaches memory, and it comes before misaligned,
+CHERI, page and access faults.
 
 Timing
 ~~~~~~
@@ -71,6 +80,12 @@ value it compares is only known once the load has returned, so it fires just
 after the load (``{hit1, hit0} = 3``): the load writes its destination, then
 the commit stage takes the break on the next instruction, before that
 instruction executes, and ``mepc``/``dpc`` is that next instruction.
+
+A breakpoint exception from an execute trigger writes the instruction address
+to ``mtval``, and one from a load/store address or store data trigger writes
+the address accessed. A load data breakpoint writes ``mtval`` = 0, not the
+address accessed as the specification asks: the address is not kept with the
+load result that is compared.
 
 ``icount``, ``etrigger`` and ``itrigger`` take their action on the next valid
 instruction the commit stage sees, with ``mtval`` = 0.

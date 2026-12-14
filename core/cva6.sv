@@ -658,6 +658,7 @@ module cva6
   logic [CVA6Cfg.NrIssuePorts-1:0][31:0] sdtrig_exec_instr;
   logic [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_instr_valid;
   exception_t [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_ex;
+  logic [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_exec_addr_prio;
   // load/store address and store data match point
   logic sdtrig_lsu_valid, sdtrig_lsu_is_load, sdtrig_lsu_is_store;
   logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr;
@@ -1054,7 +1055,8 @@ module cva6
       .rvfi_commit_pointer_o(rvfi_commit_pointer),
       .rvfi_rs1_o           (rvfi_rs1),
       .rvfi_rs2_o           (rvfi_rs2),
-      .orig_instr_aes_bits  (orig_instr_aes)
+      .orig_instr_aes_bits  (orig_instr_aes),
+      .sdtrig_exec_addr_prio_i(sdtrig_exec_addr_prio)
   );
 
   // ---------
@@ -1405,6 +1407,7 @@ module cva6
       .sdtrig_exec_instr_i                (sdtrig_exec_instr),
       .sdtrig_exec_instr_valid_i          (sdtrig_exec_instr_valid),
       .sdtrig_exec_ex_o                   (sdtrig_exec_ex),
+      .sdtrig_exec_addr_prio_o            (sdtrig_exec_addr_prio),
       .sdtrig_lsu_valid_i                 (sdtrig_lsu_valid),
       .sdtrig_lsu_vaddr_i                 (sdtrig_lsu_vaddr),
       .sdtrig_lsu_data_i                  (sdtrig_lsu_data),

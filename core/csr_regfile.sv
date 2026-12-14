@@ -206,6 +206,8 @@ module csr_regfile
     input logic [CVA6Cfg.NrIssuePorts-1:0][31:0] sdtrig_exec_instr_i,
     input logic [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_instr_valid_i,
     output exception_t [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_ex_o,
+    // Trigger module: the execute triggers whose breakpoint comes before a PCC fault
+    output logic [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_exec_addr_prio_o,
     // Trigger module: load/store address and store data match point
     input logic sdtrig_lsu_valid_i,
     input logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr_i,
@@ -3607,6 +3609,7 @@ module csr_regfile
           .exec_instr_i                       (sdtrig_exec_instr_i),
           .exec_instr_valid_i                 (sdtrig_exec_instr_valid_i),
           .exec_ex_o                          (sdtrig_exec_ex_o),
+          .exec_addr_prio_o                   (sdtrig_exec_addr_prio_o),
           .lsu_valid_i                        (sdtrig_lsu_valid_i),
           .lsu_vaddr_i                        (sdtrig_lsu_vaddr_i),
           .lsu_data_i                         (sdtrig_lsu_data_i),
@@ -3637,6 +3640,7 @@ module csr_regfile
       assign flush_from_tm = 1'b0;
       assign sdtrig_commit_std_exception_valid = 1'b0;
       assign sdtrig_exec_ex_o = '0;
+      assign sdtrig_exec_addr_prio_o = '0;
       assign sdtrig_lsu_ex_o = '0;
       assign sdtrig_ld_ex_o = '0;
       assign sdtrig_amo_ex_o = '0;

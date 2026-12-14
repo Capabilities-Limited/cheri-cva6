@@ -69,6 +69,8 @@ module scoreboard #(
     input  logic              [CVA6Cfg.NrIssuePorts-1:0]       issue_ack_i,
     // An exception has been detected in issue_read_operands - ISSUE_READ_OPERANDS
     input  exception_t        [CVA6Cfg.NrIssuePorts-1:0]       issue_pcc_ex_i,
+    // The execute triggers whose breakpoint comes before a PCC fault - CSR_REGFILE
+    input  logic              [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_exec_addr_prio_i,
     // The next instruction to be issued is also the next to be committed - ISSUE_READ_OPERANDS
     output logic                                               backend_empty_o,
     // Forwarding - ISSUE_READ_OPERANDS
@@ -177,11 +179,13 @@ module scoreboard #(
     for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
       if (decoded_instr_valid_i[i] && decoded_instr_ack_o[i] && !flush_unissued_instr_i) begin
         automatic scoreboard_entry_t new_sbe = decoded_instr_i[i];
-        // A PCC fault does not replace a debug request, or an execute trigger
-        // breakpoint, which has a higher priority than any fault of the instruction
+        // A PCC fault does not replace a debug request, or an execute address
+        // trigger breakpoint, which comes before the faults of the fetch. It
+        // replaces an execute data trigger breakpoint, which comes after them.
         if (CVA6Cfg.CheriPresent && issue_pcc_ex_i[i].valid &&
             !(CVA6Cfg.DebugEn && new_sbe.ex.valid && new_sbe.ex.cause == riscv::DEBUG_REQUEST) &&
-            !(CVA6Cfg.Sdtrig && new_sbe.ex.valid && new_sbe.ex.sdtrig_hit != '0)) begin
+            !(CVA6Cfg.Sdtrig && new_sbe.ex.valid &&
+              (new_sbe.ex.sdtrig_hit & sdtrig_exec_addr_prio_i) != '0)) begin
           new_sbe.ex = issue_pcc_ex_i[i];
         end
         // the decoded instruction we put in there is valid (1st bit)
