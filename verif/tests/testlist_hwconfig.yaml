@@ -151,7 +151,7 @@ testlist:
     iterations: 1
     needs:
       - XLEN: 64
-      - RVA: 1
+      - RVZaamo: 1
     <<: *common_test_config
     asm_tests: <path_var>/riscv-tests/isa/rv64ua/amomax_d.S
 
@@ -159,7 +159,7 @@ testlist:
     iterations: 1
     needs:
       - XLEN: 32
-      - RVA: 1
+      - RVZaamo: 1
     <<: *common_test_config
     asm_tests: <path_var>/riscv-tests/isa/rv32ua/amomax_w.S
 
