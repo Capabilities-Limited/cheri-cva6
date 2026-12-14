@@ -20,9 +20,13 @@
      - ``int unsigned``
      - General Purpose Register Size (in bits)
 
-   * - ``RVA``
+   * - ``RVZalrsc``
      - ``bit``
-     - Atomic RISC-V extension
+     - Atomic RISC-V extension (LR + SC)
+
+   * - ``RVZaamo``
+     - ``bit``
+     - Atomic RISC-V extension (Amos)
 
    * - ``RVB``
      - ``bit``

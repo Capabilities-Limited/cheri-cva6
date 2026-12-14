@@ -158,13 +158,13 @@ def define_blacklist(parameters):
         black_list["dirty_fp_state_o"] = [f"As {param} = {paramvalue}", "0"]
         black_list["we_fpr_i"] = [f"As {param} = {paramvalue}", "0"]
 
-    param = "RVA"
-    paramvalue = parameters[param].value
-    if paramvalue == False:
-        black_list["amo_req_o"] = [f"As {param} = {paramvalue}", "0"]
-        black_list["amo_resp_i"] = [f"As {param} = {paramvalue}", "0"]
-        black_list["amo_valid_commit_o"] = [f"As {param} = {paramvalue}", "0"]
-        black_list["amo_valid_commit_i"] = [f"As {param} = {paramvalue}", "0"]
+    # The AMO path is needed as soon as either Zalrsc or Zaamo is enabled.
+    if not parameters["RVZalrsc"].value and not parameters["RVZaamo"].value:
+        reason = "As RVZalrsc = False and RVZaamo = False"
+        black_list["amo_req_o"] = [reason, "0"]
+        black_list["amo_resp_i"] = [reason, "0"]
+        black_list["amo_valid_commit_o"] = [reason, "0"]
+        black_list["amo_valid_commit_i"] = [reason, "0"]
 
     param = "PRIV"
     paramvalue = "MachineOnly"
