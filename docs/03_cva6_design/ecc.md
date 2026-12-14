@@ -24,7 +24,7 @@ The MSHRs, replay table, write buffer and refill FIFOs are not protected.
 When a correctible error is detected, the request waits in the replay table while the error handler writes the corrected directory entry, data row and tags back to the RAMs; the request is then replayed, reading the corrected data.
 D$ errors are counted in the `CSR_DCACHE` (0x7C1) counters: directory and data, correctable (and also uncorrectable), 4 bits each, saturating, clearable by writing the CSR.
 I$ and tag-cache errors are not counted; they appear only on the error signals below.
-For the integrated I$ and D$, each cacheable request gets one ECC recovery attempt.
+For the integrated I$, D$ and tag caches, each cacheable request gets one ECC recovery attempt.
 If the retry still detects an ECC error, the cache completes the request with an
 error and releases its replay entry. The limit applies per request, so separate
 accesses to the same faulty cell can each report an error.
@@ -194,7 +194,7 @@ The tag controller turns that into an AXI `SLVERR`:
   After a root-cache read error the controller cannot tell whether a leaf exists. A write that clears tags writes the leaf; a write that sets a tag writes the root bit and a new zeroed leaf line, which may clear up to 255 other tags in that 4 KiB region. This avoids leaving a stale tag set.
 
 In the core, `SLVERR` on a refill becomes a `HARDWARE_ERROR` exception on the load.
-`SLVERR` on a write-back from the core is ignored, so tag write errors never reach the core.
+`SLVERR` on a write-back from the core raises no exception; with RERI it is recorded asynchronously (EC 15, transaction type 7).
 
 Over-reporting is coarser than in the D$:
 - One code covers 64 tags: 1 KiB of memory for a leaf row, 256 KiB for a root row.
@@ -209,14 +209,15 @@ Errors with no reporting path are dropped:
 - Evictions write a row with an uncorrectable error back as zeros, clearing its 64 tags.
 - Error responses to eviction writes to memory are discarded.
 
-The tag controller has no ECC counter, status bit or interrupt; its only report is the `ecc_cor_err_o`/`ecc_unc_err_o` pulses (see Error signals for the SoC).
+The tag controller has no ECC counter, status bit or interrupt of its own. Besides the `ecc_cor_err_o`/`ecc_unc_err_o` pulses (see Error signals for the SoC), an uncorrectable error seen by an access reaches RERI through the `SLVERR` (EC 15).
 Its configuration error output is not connected at the top level.
 
 ## Known gaps
-- Stores do not raise an exception for uncorrectable errors; only the RERI bank records them, asynchronously.
-- A directory error in a dirty line loses its data; for a tag-cache leaf line, the older copy in memory can bring back a cleared tag.
-- I$ and tag-cache errors are not counted in a CSR, and there is no error interrupt; the SoC must watch the error signals.
-- The tag controller uses a separate HPDcache dependency and can still livelock on a permanent fault.
+- Stores never raise an exception for an uncorrectable error or a bus write error. With RERI (RV64 with `DcacheEccEnable`) the bank records them asynchronously and can raise interrupt 43; without it an ECC failure shows only as a `dcache_ecc_unc_err_o` pulse and a bus write error is lost.
+- A directory error in a dirty line loses its data. RERI records it (EC 5) but cannot restore it. For a tag-cache leaf line, the older copy in memory can bring back a cleared tag.
+- Correctable errors and all I$ errors are never recorded in RERI, and only D$ errors are counted (`CSR_DCACHE`). A failed I$ recovery raises an instruction access fault, which is not recorded.
+- Tag-cache errors reach RERI only as bus errors (EC 15) on the access that saw them, with no indication that the tag controller was the source. Errors found on eviction or root-table initialisation are dropped.
+- The test harness does not connect the ECC error pulses of the core or the tag controller; in simulation only the pulse monitor (`corev_apu/tb/ecc_pulse_mon.sv`) observes them.
 
 ## Testing
 - `verif/tests/custom/reri/reri_stuck_bit.S` checks that a persistent D$ data bit
