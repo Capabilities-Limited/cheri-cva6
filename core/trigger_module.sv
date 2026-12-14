@@ -113,9 +113,11 @@ CVA6Cfg.NrCommitPorts
   localparam int unsigned NrTriggers = CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1;
   localparam int unsigned TselectW = NrTriggers > 1 ? $clog2(NrTriggers) : 1;
 
+  // napot_mask: the bits a NAPOT match compares (see trigger_groups)
   function automatic logic std_match(input logic [CVA6Cfg.XLEN-1:0] tdata2_ref,
                                      input logic [CVA6Cfg.XLEN-1:0] comp_val,
-                                     input logic [3:0] match_type);
+                                     input logic [3:0] match_type,
+                                     input logic [CVA6Cfg.XLEN-1:0] napot_mask);
     logic match;
     match = 1'b0;
     unique case (match_type)
@@ -124,10 +126,8 @@ CVA6Cfg.NrCommitPorts
         match = (tdata2_ref == comp_val);
 
       4'd1:
-      if (CVA6Cfg.SdtrigSupportedMatch[1]) begin  //napot
-        if (CVA6Cfg.IS_XLEN32) match = (napot_match32(32'(tdata2_ref), 32'(comp_val)));
-        else if (CVA6Cfg.IS_XLEN64) match = (napot_match64(64'(tdata2_ref), 64'(comp_val)));
-      end
+      if (CVA6Cfg.SdtrigSupportedMatch[1])  //napot
+        match = ((tdata2_ref ^ comp_val) & napot_mask) == '0;
 
       4'd2:
       if (CVA6Cfg.SdtrigSupportedMatch[2])  //greater or equal than
@@ -150,10 +150,8 @@ CVA6Cfg.NrCommitPorts
         match = (tdata2_ref != comp_val);
 
       4'd9:
-      if (CVA6Cfg.SdtrigSupportedMatch[7]) begin  //not napot
-        if (CVA6Cfg.IS_XLEN32) match = !(napot_match32(32'(tdata2_ref), 32'(comp_val)));
-        else if (CVA6Cfg.IS_XLEN64) match = !(napot_match64(64'(tdata2_ref), 64'(comp_val)));
-      end
+      if (CVA6Cfg.SdtrigSupportedMatch[7])  //not napot
+        match = ((tdata2_ref ^ comp_val) & napot_mask) != '0;
 
       4'd12:
       if (CVA6Cfg.SdtrigSupportedMatch[8])  //not mask low
@@ -170,10 +168,12 @@ CVA6Cfg.NrCommitPorts
 
   // A data match (select=1) on an access of N bits only looks at the lower N
   // bits of the value and of tdata2. The mask match types keep tdata2 whole:
-  // its halves are the mask and the value compared.
+  // its halves are the mask and the value compared. The NAPOT mask of tdata2
+  // selects the same lower N bits as the NAPOT mask of its lower N bits.
   function automatic logic data_match(input logic [CVA6Cfg.XLEN-1:0] tdata2_ref,
                                       input logic [CVA6Cfg.XLEN-1:0] comp_val,
-                                      input logic [3:0] match_type, input logic [2:0] size);
+                                      input logic [3:0] match_type, input logic [2:0] size,
+                                      input logic [CVA6Cfg.XLEN-1:0] napot_mask);
     logic [CVA6Cfg.XLEN-1:0] mask;
     unique case (size)
       3'd0: mask = CVA6Cfg.XLEN'(8'hff);
@@ -183,7 +183,7 @@ CVA6Cfg.NrCommitPorts
     endcase
     return std_match(
         (match_type inside {4'd4, 4'd5, 4'd12, 4'd13}) ? tdata2_ref : (tdata2_ref & mask),
-        comp_val & mask, match_type
+        comp_val & mask, match_type, napot_mask
     );
   endfunction
 
@@ -314,6 +314,40 @@ CVA6Cfg.NrCommitPorts
     end
   end
 
+  // What only depends on the trigger registers is worked out once, for all the
+  // match points. A group of chained mcontrol6 triggers ends at a trigger that
+  // does not chain (mc6_group_end), and mc6_group[i] holds the triggers of the
+  // group that ends at i. Only mcontrol6 triggers chain: another type breaks
+  // the group. A NAPOT base ends with a run of ones that sets the range size,
+  // and only the bits above the zero that ends the run are compared: bit k is
+  // compared unless all the bits below it are ones. That is ~(base ^ (base + 1)),
+  // written as one AND of the lower bits per bit so that it is not built as the
+  // carry chain of an incrementer.
+  logic [NrTriggers-1:0] mc6_group_end;
+  logic [NrTriggers-1:0][NrTriggers-1:0] mc6_group;
+  logic [NrTriggers-1:0][CVA6Cfg.XLEN-1:0] napot_mask;
+  always_comb begin : trigger_groups
+    logic [NrTriggers-1:0] group;
+    group = '0;
+    for (int i = 0; i < NrTriggers; i++) begin
+      mc6_group_end[i] = 1'b0;
+      mc6_group[i] = '0;
+      for (int k = 0; k < CVA6Cfg.XLEN; k++) begin
+        napot_mask[i][k] = !(&(tdata2_q[i] | ~((CVA6Cfg.XLEN'(1) << k) - 1'b1)));
+      end
+      if (trigger_type_q[i] == 4'd6) begin
+        group[i] = 1'b1;
+        if (!mc6_chain[i]) begin
+          mc6_group_end[i] = 1'b1;
+          mc6_group[i] = group;
+          group = '0;
+        end
+      end else begin
+        group = '0;
+      end
+    end
+  end
+
   // Turn the matches of one match point into the exception of its instruction.
   // A group of chained triggers fires when every trigger of the group matched.
   // The action of the last trigger of the group is taken. When groups with both
@@ -323,29 +357,14 @@ CVA6Cfg.NrCommitPorts
                                          input logic [CVA6Cfg.XLEN-1:0] tval,
                                          input logic timing);
     exception_t ex;
-    logic [NrTriggers-1:0] group, hit_bp, hit_dbg;
-    logic group_matched;
+    logic [NrTriggers-1:0] hit_bp, hit_dbg;
     ex = '0;
-    group = '0;
     hit_bp = '0;
     hit_dbg = '0;
-    group_matched = 1'b1;
     for (int i = 0; i < NrTriggers; i++) begin
-      if (trigger_type_q[i] == 4'd6) begin
-        group[i] = 1'b1;
-        group_matched &= matched[i];
-        if (!mc6_chain[i]) begin
-          if (group_matched) begin
-            if (mc6_dbg[i]) hit_dbg |= group;
-            else hit_bp |= group;
-          end
-          group = '0;
-          group_matched = 1'b1;
-        end
-      end else begin
-        // Only mcontrol6 triggers chain: the group is broken
-        group = '0;
-        group_matched = 1'b1;
+      if (mc6_group_end[i] && (matched & mc6_group[i]) == mc6_group[i]) begin
+        if (mc6_dbg[i]) hit_dbg |= mc6_group[i];
+        else hit_bp |= mc6_group[i];
       end
     end
     if (hit_dbg != '0) begin
@@ -372,7 +391,10 @@ CVA6Cfg.NrCommitPorts
         if (mc6_enabled[i] && trigger_32_tdata1_q[i].mc6_type.execute) begin
           if (!trigger_32_tdata1_q[i].mc6_type.select)
             matched[i] = CVA6Cfg.SdtrigMcontrol6ExecAddr && std_match(
-                tdata2_q[i], CVA6Cfg.XLEN'(exec_pc_i[n]), trigger_32_tdata1_q[i].mc6_type.match
+                tdata2_q[i],
+                CVA6Cfg.XLEN'(exec_pc_i[n]),
+                trigger_32_tdata1_q[i].mc6_type.match,
+                napot_mask[i]
             );
           else
             // a compressed instruction is a 16-bit access
@@ -380,7 +402,8 @@ CVA6Cfg.NrCommitPorts
                 tdata2_q[i],
                 CVA6Cfg.XLEN'(exec_instr_i[n]),
                 trigger_32_tdata1_q[i].mc6_type.match,
-                (exec_instr_i[n][1:0] != 2'b11) ? 3'd1 : 3'd2
+                (exec_instr_i[n][1:0] != 2'b11) ? 3'd1 : 3'd2,
+                napot_mask[i]
             );
         end
       end
@@ -393,24 +416,11 @@ CVA6Cfg.NrCommitPorts
   // priority of its lowest trigger: a group with an execute data trigger has
   // the priority of an execute data match.
   always_comb begin : execute_priority
-    logic [NrTriggers-1:0] group;
-    logic group_data;
+    logic [NrTriggers-1:0] select;
+    for (int i = 0; i < NrTriggers; i++) select[i] = trigger_32_tdata1_q[i].mc6_type.select;
     exec_addr_prio_o = '0;
-    group = '0;
-    group_data = 1'b0;
     for (int i = 0; i < NrTriggers; i++) begin
-      if (trigger_type_q[i] == 4'd6) begin
-        group[i] = 1'b1;
-        group_data |= trigger_32_tdata1_q[i].mc6_type.select;
-        if (!mc6_chain[i]) begin
-          if (!group_data) exec_addr_prio_o |= group;
-          group = '0;
-          group_data = 1'b0;
-        end
-      end else begin
-        group = '0;
-        group_data = 1'b0;
-      end
+      if (mc6_group_end[i] && (mc6_group[i] & select) == '0) exec_addr_prio_o |= mc6_group[i];
     end
   end
 
@@ -422,18 +432,19 @@ CVA6Cfg.NrCommitPorts
       matched[i] = 1'b0;
       if (mc6_enabled[i] && lsu_valid_i) begin
         if (!trigger_32_tdata1_q[i].mc6_type.select) begin
-          if (CVA6Cfg.SdtrigMcontrol6LoadAddr && trigger_32_tdata1_q[i].mc6_type.load && lsu_is_load_i)
-            matched[i] |= std_match(
-                tdata2_q[i], CVA6Cfg.XLEN'(lsu_vaddr_i), trigger_32_tdata1_q[i].mc6_type.match
-            );
-          if (CVA6Cfg.SdtrigMcontrol6Store && trigger_32_tdata1_q[i].mc6_type.store && lsu_is_store_i)
-            matched[i] |= std_match(
-                tdata2_q[i], CVA6Cfg.XLEN'(lsu_vaddr_i), trigger_32_tdata1_q[i].mc6_type.match
+          // a load trigger on a load, or a store trigger on a store
+          if ((CVA6Cfg.SdtrigMcontrol6LoadAddr && trigger_32_tdata1_q[i].mc6_type.load && lsu_is_load_i) ||
+              (CVA6Cfg.SdtrigMcontrol6Store && trigger_32_tdata1_q[i].mc6_type.store && lsu_is_store_i))
+            matched[i] = std_match(
+                tdata2_q[i],
+                CVA6Cfg.XLEN'(lsu_vaddr_i),
+                trigger_32_tdata1_q[i].mc6_type.match,
+                napot_mask[i]
             );
         end else begin
           if (CVA6Cfg.SdtrigMcontrol6Store && trigger_32_tdata1_q[i].mc6_type.store && lsu_is_store_i)
             matched[i] = data_match(
-                tdata2_q[i], lsu_data_i, trigger_32_tdata1_q[i].mc6_type.match, lsu_size_i
+                tdata2_q[i], lsu_data_i, trigger_32_tdata1_q[i].mc6_type.match, lsu_size_i, napot_mask[i]
             );
         end
       end
@@ -449,7 +460,7 @@ CVA6Cfg.NrCommitPorts
     for (int i = 0; i < NrTriggers; i++) begin
       matched[i] = CVA6Cfg.SdtrigMcontrol6LoadData && valid && mc6_enabled[i] &&
           trigger_32_tdata1_q[i].mc6_type.load && trigger_32_tdata1_q[i].mc6_type.select &&
-          data_match(tdata2_q[i], data, trigger_32_tdata1_q[i].mc6_type.match, size);
+          data_match(tdata2_q[i], data, trigger_32_tdata1_q[i].mc6_type.match, size, napot_mask[i]);
     end
     return resolve(matched, '0, 1'b1);
   endfunction

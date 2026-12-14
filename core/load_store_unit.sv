@@ -751,9 +751,14 @@ module load_store_unit
     assign sdtrig_ld_valid_o = load_valid_o && !load_exception.valid;
     assign sdtrig_ld_data_o  = load_result_o[CVA6Cfg.XLEN-1:0];
     assign sdtrig_ld_size_o  = load_size;
+    // valid is left alone: the match only marks a load without an exception, and
+    // the forwarding in the issue stage reads valid
     always_comb begin
       load_exception_o = load_exception;
-      if (sdtrig_ld_valid_o && sdtrig_ld_ex_i.timing) load_exception_o = sdtrig_ld_ex_i;
+      if (sdtrig_ld_valid_o && sdtrig_ld_ex_i.timing) begin
+        load_exception_o = sdtrig_ld_ex_i;
+        load_exception_o.valid = load_exception.valid;
+      end
     end
   end else begin : gen_no_sdtrig_ld
     assign sdtrig_ld_valid_o = 1'b0;

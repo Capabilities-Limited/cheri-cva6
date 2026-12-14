@@ -46,6 +46,7 @@ module trigger_module_test;
   localparam logic [63:0] SELECT = 64'(1) << 21;
   localparam logic [63:0] ACTION_DEBUG = 64'(1) << 12;
   localparam logic [63:0] CHAIN = 64'(1) << 11;
+  localparam logic [63:0] NAPOT = 64'(1) << 7;  // match = 1
   localparam logic [63:0] M = 64'(1) << 6;
   localparam logic [63:0] S = 64'(1) << 4;
   localparam logic [63:0] U = 64'(1) << 3;
@@ -280,6 +281,37 @@ module trigger_module_test;
     exec_instr[0] = 32'hffff_4507;
     #0.1;
     check(!exec_ex[0].valid, "execute data match of a 32-bit instruction looks at 32 bits");
+    idle();
+    disable_all();
+
+    // --- NAPOT: tdata2 ends with a run of ones that sets the range size
+    program_trig(2, MC6 | NAPOT | M | EXEC, 64'h8000_1007);  // 0x8000_1000 to 0x8000_100f
+    exec_pc[0] = 'h8000_100c;
+    #0.1;
+    check(exec_ex[0].valid && exec_ex[0].sdtrig_hit == 4'b0100, "NAPOT execute address match");
+    exec_pc[0] = 'h8000_1010;
+    #0.1;
+    check(!exec_ex[0].valid, "no NAPOT execute address match outside the range");
+    idle();
+    // a byte store compares the byte with the range of the lower byte of tdata2
+    program_trig(2, MC6 | NAPOT | SELECT | M | STT, 64'h1223);  // bytes 0x20 to 0x27
+    lsu_valid = 1;
+    lsu_is_store = 1;
+    lsu_size = 3'd0;
+    lsu_data = 'h5525;
+    #0.1;
+    check(lsu_ex.valid && lsu_ex.sdtrig_hit == 4'b0100, "NAPOT store data match on the byte stored");
+    lsu_data = 'h5528;
+    #0.1;
+    check(!lsu_ex.valid, "no NAPOT store data match outside the range");
+    // a lower byte of ones covers every byte, not a halfword
+    program_trig(2, MC6 | NAPOT | SELECT | M | STT, 64'h12ff);
+    lsu_data = 'h5500;
+    #0.1;
+    check(lsu_ex.valid, "a NAPOT byte of ones matches any byte stored");
+    lsu_size = 3'd1;
+    #0.1;
+    check(!lsu_ex.valid, "the NAPOT range of a halfword store is that of the lower halfword");
     idle();
     disable_all();
 
