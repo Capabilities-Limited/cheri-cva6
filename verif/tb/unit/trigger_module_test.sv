@@ -69,9 +69,11 @@ module trigger_module_test;
   logic lsu_valid, lsu_is_load, lsu_is_store;
   logic [TestCfg.VLEN-1:0] lsu_vaddr;
   logic [XLEN-1:0] lsu_data;
+  logic [2:0] lsu_size;
   exception_t lsu_ex;
   logic ld_valid;
   logic [XLEN-1:0] ld_data;
+  logic [2:0] ld_size;
   exception_t ld_ex, amo_ex;
   exception_t ex;
 
@@ -110,12 +112,15 @@ module trigger_module_test;
       .lsu_data_i(lsu_data),
       .lsu_is_load_i(lsu_is_load),
       .lsu_is_store_i(lsu_is_store),
+      .lsu_size_i(lsu_size),
       .lsu_ex_o(lsu_ex),
       .ld_valid_i(ld_valid),
       .ld_data_i(ld_data),
+      .ld_size_i(ld_size),
       .ld_ex_o(ld_ex),
       .amo_valid_i(1'b0),
       .amo_data_i('0),
+      .amo_size_i('0),
       .amo_ex_o(amo_ex),
       .commit_ack_i('0),
       .ex_i(ex),
@@ -169,8 +174,10 @@ module trigger_module_test;
     lsu_is_store = 0;
     lsu_vaddr = '0;
     lsu_data = '0;
+    lsu_size = 3'd3;
     ld_valid = 0;
     ld_data = '0;
+    ld_size = 3'd3;
     ex = '0;
   endtask
 
@@ -262,6 +269,13 @@ module trigger_module_test;
     exec_instr[0] = 32'h0000_4505;
     #0.1;
     check(exec_ex[0].valid && exec_ex[0].sdtrig_hit == 4'b0010, "execute data match");
+    // a compressed instruction is a 16-bit access: only the lower 16 bits of tdata2 count
+    program_trig(1, MC6 | SELECT | M | EXEC, 64'hffff_4505);
+    #0.1;
+    check(exec_ex[0].valid, "execute data match of a compressed instruction looks at 16 bits");
+    exec_instr[0] = 32'hffff_4507;
+    #0.1;
+    check(!exec_ex[0].valid, "execute data match of a 32-bit instruction looks at 32 bits");
     idle();
     disable_all();
 
@@ -285,6 +299,17 @@ module trigger_module_test;
     lsu_data = 'hdead;
     #0.1;
     check(lsu_ex.valid && lsu_ex.sdtrig_hit == 4'b0100, "store data match");
+    // a store of N bits compares the lower N bits of the data and of tdata2
+    lsu_data = 'h12ad;
+    #0.1;
+    check(!lsu_ex.valid, "a doubleword store compares all the data");
+    lsu_size = 3'd0;
+    #0.1;
+    check(lsu_ex.valid && lsu_ex.sdtrig_hit == 4'b0100, "a byte store compares its byte");
+    lsu_data = 'h12ac;
+    #0.1;
+    check(!lsu_ex.valid, "a byte store with another byte does not match");
+    lsu_size = 3'd3;
     // an AMO is a load and a store
     lsu_is_load = 1;
     lsu_vaddr = 'h1000;
@@ -304,6 +329,15 @@ module trigger_module_test;
     take(ld_ex);
     select(3);
     check(tdata1_o[22] && tdata1_o[25], "taken load data match sets hit1 and hit0 (just after)");
+    // a byte load is compared as loaded, not as sign-extended into the register
+    program_trig(3, MC6 | SELECT | M | LDT, 64'h80);
+    ld_data = '1;
+    ld_data[7:0] = 8'h80;
+    #0.1;
+    check(!ld_ex.timing, "a doubleword load compares all the data");
+    ld_size = 3'd0;
+    #0.1;
+    check(ld_ex.timing, "a sign-extended byte load matches on its byte");
     idle();
     disable_all();
 

@@ -336,6 +336,47 @@ t11_skip:
   EXPECT t1, 0x99
   NEXT_TEST
 
+  #------------------------------------------------------------------
+  # 12. Store data of a sub-word store: only the bytes stored are compared
+  #------------------------------------------------------------------
+  la    a0, data_b
+  sd    zero, 0(a0)
+  TRIG 0, (TDATA1_MC6 | MC6_SELECT | MC6_M | MC6_STORE), 0x34
+  li    a1, 0x5634
+  sh    a1, 0(a0)         # no match: the halfword is 0x5634
+  li    a1, 0x1234
+  .align 3
+t12_store:
+  sb    a1, 0(a0)         # matches: the byte is 0x34
+  CHECK_TRAPS 1
+  ld    t1, 8(s11)
+  la    t2, t12_store
+  EXPECT_REG t1, t2
+  ld    t1, 40(s11)       # the byte store had not happened
+  EXPECT t1, 0x5634
+  NEXT_TEST
+
+  #------------------------------------------------------------------
+  # 13. Load data of a sub-word load: compared as loaded, not as
+  #     sign-extended into the register
+  #------------------------------------------------------------------
+  la    a0, data_d
+  TRIG 0, (TDATA1_MC6 | MC6_SELECT | MC6_M | MC6_LOAD), 0x80
+  li    a1, 0
+  lh    a1, 0(a0)         # no match: the halfword is 0x8080
+  .align 3
+t13_load:
+  lb    a1, 0(a0)         # matches: the byte is 0x80
+t13_next:
+  nop
+  CHECK_TRAPS 1
+  ld    t1, 8(s11)
+  la    t2, t13_next
+  EXPECT_REG t1, t2       # mepc = the next instruction
+  ld    t1, 32(s11)       # a1 had the sign-extended byte in the handler
+  EXPECT t1, -128
+  NEXT_TEST
+
 pass:
   li    a0, 1
   j     tohost_exit
@@ -377,6 +418,7 @@ trap_handler:
 data_a: .dword 0x1111111111111111
 data_b: .dword 0
 data_c: .dword 0x2222
+data_d: .dword 0x8080
   .align 6
 trap_log: .skip 1024
   # one cache line each, never accessed before the test that reads it

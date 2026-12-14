@@ -80,15 +80,19 @@ module trigger_module
     input logic [CVA6Cfg.XLEN-1:0] lsu_data_i,
     input logic lsu_is_load_i,
     input logic lsu_is_store_i,
+    // Access size (extract_transfer_size): a data match compares that many bytes
+    input logic [2:0] lsu_size_i,
     output exception_t lsu_ex_o,
 
     // Load data match point: the result of a load
     input logic ld_valid_i,
     input logic [CVA6Cfg.XLEN-1:0] ld_data_i,
+    input logic [2:0] ld_size_i,
     output exception_t ld_ex_o,
     // Load data match point: the value an AMO or lr returns at commit
     input logic amo_valid_i,
     input logic [CVA6Cfg.XLEN-1:0] amo_data_i,
+    input logic [2:0] amo_size_i,
     output exception_t amo_ex_o,
 
     // Commit stage
@@ -159,6 +163,25 @@ CVA6Cfg.NrCommitPorts
       default: match = 1'b0;
     endcase
     return match;
+  endfunction
+
+  // A data match (select=1) on an access of N bits only looks at the lower N
+  // bits of the value and of tdata2. The mask match types keep tdata2 whole:
+  // its halves are the mask and the value compared.
+  function automatic logic data_match(input logic [CVA6Cfg.XLEN-1:0] tdata2_ref,
+                                      input logic [CVA6Cfg.XLEN-1:0] comp_val,
+                                      input logic [3:0] match_type, input logic [2:0] size);
+    logic [CVA6Cfg.XLEN-1:0] mask;
+    unique case (size)
+      3'd0: mask = CVA6Cfg.XLEN'(8'hff);
+      3'd1: mask = CVA6Cfg.XLEN'(16'hffff);
+      3'd2: mask = CVA6Cfg.XLEN'(32'hffff_ffff);
+      default: mask = '1;
+    endcase
+    return std_match(
+        (match_type inside {4'd4, 4'd5, 4'd12, 4'd13}) ? tdata2_ref : (tdata2_ref & mask),
+        comp_val & mask, match_type
+    );
   endfunction
 
   // tdata1 is WARL. action=1 (enter Debug Mode) is legal only with dmode=1.
@@ -324,10 +347,10 @@ CVA6Cfg.NrCommitPorts
     end
     if (hit_dbg != '0) begin
       ex.cause = riscv::DEBUG_TRIGGER;
-      ex.sdtrig_hit = $bits(ex.sdtrig_hit)'(hit_dbg);
+      ex.sdtrig_hit = hit_dbg;
     end else if (hit_bp != '0) begin
       ex.cause = riscv::BREAKPOINT;
-      ex.sdtrig_hit = $bits(ex.sdtrig_hit)'(hit_bp);
+      ex.sdtrig_hit = hit_bp;
     end
     // A "before" match is an exception of its instruction. A load data match
     // breaks after its instruction: the commit stage takes it on the next one.
@@ -349,8 +372,12 @@ CVA6Cfg.NrCommitPorts
                 tdata2_q[i], CVA6Cfg.XLEN'(exec_pc_i[n]), trigger_32_tdata1_q[i].mc6_type.match
             );
           else
-            matched[i] = CVA6Cfg.SdtrigMcontrol6ExecData && exec_instr_valid_i[n] && std_match(
-                tdata2_q[i], CVA6Cfg.XLEN'(exec_instr_i[n]), trigger_32_tdata1_q[i].mc6_type.match
+            // a compressed instruction is a 16-bit access
+            matched[i] = CVA6Cfg.SdtrigMcontrol6ExecData && exec_instr_valid_i[n] && data_match(
+                tdata2_q[i],
+                CVA6Cfg.XLEN'(exec_instr_i[n]),
+                trigger_32_tdata1_q[i].mc6_type.match,
+                (exec_instr_i[n][1:0] != 2'b11) ? 3'd1 : 3'd2
             );
         end
       end
@@ -376,7 +403,9 @@ CVA6Cfg.NrCommitPorts
             );
         end else begin
           if (CVA6Cfg.SdtrigMcontrol6Store && trigger_32_tdata1_q[i].mc6_type.store && lsu_is_store_i)
-            matched[i] = std_match(tdata2_q[i], lsu_data_i, trigger_32_tdata1_q[i].mc6_type.match);
+            matched[i] = data_match(
+                tdata2_q[i], lsu_data_i, trigger_32_tdata1_q[i].mc6_type.match, lsu_size_i
+            );
         end
       end
     end
@@ -385,18 +414,19 @@ CVA6Cfg.NrCommitPorts
 
   // Load data (select=1): the break is taken after the load
   function automatic exception_t load_data_match(input logic valid,
-                                                 input logic [CVA6Cfg.XLEN-1:0] data);
+                                                 input logic [CVA6Cfg.XLEN-1:0] data,
+                                                 input logic [2:0] size);
     logic [NrTriggers-1:0] matched;
     for (int i = 0; i < NrTriggers; i++) begin
       matched[i] = CVA6Cfg.SdtrigMcontrol6LoadData && valid && mc6_enabled[i] &&
           trigger_32_tdata1_q[i].mc6_type.load && trigger_32_tdata1_q[i].mc6_type.select &&
-          std_match(tdata2_q[i], data, trigger_32_tdata1_q[i].mc6_type.match);
+          data_match(tdata2_q[i], data, trigger_32_tdata1_q[i].mc6_type.match, size);
     end
     return resolve(matched, '0, 1'b1);
   endfunction
 
-  assign ld_ex_o  = load_data_match(ld_valid_i, ld_data_i);
-  assign amo_ex_o = load_data_match(amo_valid_i, amo_data_i);
+  assign ld_ex_o  = load_data_match(ld_valid_i, ld_data_i, ld_size_i);
+  assign amo_ex_o = load_data_match(amo_valid_i, amo_data_i, amo_size_i);
 
   // mcontrol6 hit: the commit stage takes the exception of a match
   logic mc6_fired;
