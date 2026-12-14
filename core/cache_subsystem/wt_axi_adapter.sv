@@ -241,7 +241,7 @@ module wt_axi_adapter
           end
           //////////////////////////////////////
           wt_cache_pkg::DCACHE_ATOMIC_REQ: begin
-            if (CVA6Cfg.RVA) begin
+            if (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) begin
               // default
               // push back an invalidation here.
               // since we only keep one read tx in flight, and since
@@ -553,7 +553,7 @@ module wt_axi_adapter
           dcache_rd_shift_user_d[i] = axi_rd_user;
         end
       end
-    end else if (CVA6Cfg.RVA && dcache_sc_rtrn) begin
+    end else if (CVA6Cfg.RVZalrsc && dcache_sc_rtrn) begin
       automatic int limit;
       limit = CVA6Cfg.CheriPresent ? CVA6Cfg.DCACHE_LINE_WIDTH / CVA6Cfg.AxiDataWidth : 1;
       // encode lr/sc success
@@ -608,7 +608,7 @@ module wt_axi_adapter
       // note that this self invalidation is handled in this way due to the
       // write-through cache architecture, which is aligned with the openpiton
       // cache subsystem.
-    end else if (CVA6Cfg.RVA && invalidate) begin
+    end else if ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && invalidate) begin
       dcache_rtrn_type_d = wt_cache_pkg::DCACHE_INV_REQ;
       dcache_rtrn_vld_d = 1'b1;
 
@@ -623,7 +623,7 @@ module wt_axi_adapter
       dcache_rtrn_vld_d = axi_rd_last;
 
       // if this was an atomic op
-      if (CVA6Cfg.RVA && axi_rd_id_out[1]) begin
+      if ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && axi_rd_id_out[1]) begin
         dcache_rtrn_type_d = wt_cache_pkg::DCACHE_ATOMIC_ACK;
 
         // check if transaction was issued over write channel and pop that ID
@@ -642,7 +642,7 @@ module wt_axi_adapter
       b_pop = 1'b1;
 
       // this was an atomic
-      if (CVA6Cfg.RVA && wr_id_out[1]) begin
+      if ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && wr_id_out[1]) begin
         dcache_rtrn_type_d = wt_cache_pkg::DCACHE_ATOMIC_ACK;
 
         // silently discard b response if we already popped the fifo

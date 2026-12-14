@@ -240,7 +240,7 @@ module store_unit
         st_valid_without_flush = 1'b1;
 
         // we have another request and its not an AMO (the AMO buffer only has depth 1)
-        if ((valid_i && CVA6Cfg.RVA && !instr_is_amo) || (valid_i && !CVA6Cfg.RVA)) begin
+        if ((valid_i && (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && !instr_is_amo) || (valid_i && !(CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo))) begin
           if (CVA6Cfg.CheriPresent) cap_translation_req_d = cap_translation_req;
           translation_req_o = 1'b1;
           state_d = VALID_STORE;
@@ -317,7 +317,7 @@ module store_unit
     // don't shift the data if we are going to perform an AMO as we still need to operate on this data
     st_cap_mem = tmp_mem_cap[CLEN-1:0] ^ cva6_cheri_pkg::MEM_NULL_CAP[CVA6Cfg.CLEN-1:0];
     st_data_n = (CVA6Cfg.CheriPresent && instr_is_cap) ? st_cap_mem[CVA6Cfg.CLEN-1:0] :
-                    (CVA6Cfg.RVA && instr_is_amo) ? {{CVA6Cfg.CLEN-CVA6Cfg.XLEN{1'b0}}, lsu_ctrl_i.data[CVA6Cfg.XLEN-1:0]}
+                    ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && instr_is_amo) ? {{CVA6Cfg.CLEN-CVA6Cfg.XLEN{1'b0}}, lsu_ctrl_i.data[CVA6Cfg.XLEN-1:0]}
                                  : data_align(
       lsu_ctrl_i.vaddr[3:0],
       {{CVA6Cfg.CLEN - CVA6Cfg.XLEN{1'b0}}, lsu_ctrl_i.data[CVA6Cfg.XLEN-1:0]}
@@ -331,23 +331,27 @@ module store_unit
     end
     st_data_size_n = extract_transfer_size(lsu_ctrl_i.operation);
     // save AMO op for next cycle
-    if (CVA6Cfg.RVA) begin
+    amo_op_d = AMO_NONE;
+    if (CVA6Cfg.RVZalrsc) begin
       case (lsu_ctrl_i.operation)
         AMO_LRB, AMO_LRH, AMO_LRW, AMO_LRD, AMO_LRY: amo_op_d = AMO_LR;
         AMO_SCB, AMO_SCH, AMO_SCW, AMO_SCD, AMO_SCY: amo_op_d = AMO_SC;
-        AMO_SWAPW, AMO_SWAPD, AMO_SWAPY:             amo_op_d = AMO_SWAP;
-        AMO_ADDW, AMO_ADDD:                          amo_op_d = AMO_ADD;
-        AMO_ANDW, AMO_ANDD:                          amo_op_d = AMO_AND;
-        AMO_ORW, AMO_ORD:                            amo_op_d = AMO_OR;
-        AMO_XORW, AMO_XORD:                          amo_op_d = AMO_XOR;
-        AMO_MAXW, AMO_MAXD:                          amo_op_d = AMO_MAX;
-        AMO_MAXWU, AMO_MAXDU:                        amo_op_d = AMO_MAXU;
-        AMO_MINW, AMO_MIND:                          amo_op_d = AMO_MIN;
-        AMO_MINWU, AMO_MINDU:                        amo_op_d = AMO_MINU;
-        default:                                     amo_op_d = AMO_NONE;
+        default:                                     ;
       endcase
-    end else begin
-      amo_op_d = AMO_NONE;
+    end
+    if (CVA6Cfg.RVZaamo) begin
+      case (lsu_ctrl_i.operation)
+        AMO_SWAPW, AMO_SWAPD, AMO_SWAPY: amo_op_d = AMO_SWAP;
+        AMO_ADDW, AMO_ADDD:              amo_op_d = AMO_ADD;
+        AMO_ANDW, AMO_ANDD:              amo_op_d = AMO_AND;
+        AMO_ORW, AMO_ORD:                amo_op_d = AMO_OR;
+        AMO_XORW, AMO_XORD:              amo_op_d = AMO_XOR;
+        AMO_MAXW, AMO_MAXD:              amo_op_d = AMO_MAX;
+        AMO_MAXWU, AMO_MAXDU:            amo_op_d = AMO_MAXU;
+        AMO_MINW, AMO_MIND:              amo_op_d = AMO_MIN;
+        AMO_MINWU, AMO_MINDU:            amo_op_d = AMO_MINU;
+        default:                         ;
+      endcase
     end
 
     if (CVA6Cfg.RVZiCbom) begin
@@ -366,8 +370,8 @@ module store_unit
   logic store_buffer_ready, amo_buffer_ready;
 
   // multiplex between store unit and amo buffer
-  assign store_buffer_valid = st_valid & (!CVA6Cfg.RVA || (amo_op_q == AMO_NONE));
-  assign amo_buffer_valid = st_valid & (CVA6Cfg.RVA && (amo_op_q != AMO_NONE));
+  assign store_buffer_valid = st_valid & (!(CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) || (amo_op_q == AMO_NONE));
+  assign amo_buffer_valid = st_valid & ((CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && (amo_op_q != AMO_NONE));
 
   assign st_ready = store_buffer_ready & amo_buffer_ready;
 
@@ -409,7 +413,7 @@ module store_unit
       .req_port_o           (req_port_o)
   );
 
-  if (CVA6Cfg.RVA) begin
+  if (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) begin
     amo_buffer #(
         .CVA6Cfg(CVA6Cfg)
     ) i_amo_buffer (
