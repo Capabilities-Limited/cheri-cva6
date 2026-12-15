@@ -2776,18 +2776,13 @@ module csr_regfile
         if (CVA6Cfg.CheriPresent) begin
           dpc_d  = pcc;
           dddc_d = ddc_q;
+          ddc_d = set_cap_reg_addr(REG_ROOT, ddc_q[CVA6Cfg.XLEN-1:0]);
         end else begin
           dpc_d = {{CVA6Cfg.XLEN - CVA6Cfg.VLEN{pc_i[CVA6Cfg.VLEN-1]}}, pc_i[CVA6Cfg.VLEN-1:0]};
         end
 
         // redirect fetch
         set_debug_pc_o.valid = 1'b1;
-        // Update DDC if we're actually entering debug mode.
-        // Since this is a register accessible outside of debug mode, we can't
-        // treat it like the updates to dcsr and dpc.
-        if (CVA6Cfg.CheriPresent) begin
-          ddc_d = set_cap_reg_addr(REG_ROOT, ddc_q[CVA6Cfg.XLEN-1:0]);
-        end
       end
     end
     // go in halt-state again when we encounter an exception
