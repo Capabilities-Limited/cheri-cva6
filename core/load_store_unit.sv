@@ -39,8 +39,6 @@ module load_store_unit
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     input logic flush_i,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
-    input logic debug_mode_i,
-    // TO_BE_COMPLETED - TO_BE_COMPLETED
     input logic stall_st_pending_i,
     // TO_BE_COMPLETED - TO_BE_COMPLETED
     output logic no_st_pending_o,
@@ -1060,7 +1058,7 @@ module load_store_unit
 
       access_high_addr = access_low_addr + size;
 
-      if (lsu_ctrl.valid && !debug_mode_i) begin
+      if (lsu_ctrl.valid) begin
         if ((((access_low_addr < check_base) ||
               (access_high_addr > check_cap_top) ||
               check_cap_zero_length) &&

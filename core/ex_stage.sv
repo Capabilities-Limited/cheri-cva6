@@ -42,8 +42,6 @@ module ex_stage
     input logic rst_ni,
     // Fetch flush request - CONTROLLER
     input logic flush_i,
-    // Debug mode is enabled - CSR_REGFILE
-    input logic debug_mode_i,
     // rs1 forwarding - ISSUE_STAGE
     input logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.REGLEN-1:0] rs1_forwarding_i,
     // rs2 forwarding - ISSUE_STAGE
@@ -366,7 +364,6 @@ module ex_stage
       .clk_i,
       .rst_ni,
       .v_i,
-      .debug_mode_i,
       .fu_data_i         (one_cycle_data),
       .pc_i,
       .dii_id_i,
@@ -578,7 +575,6 @@ module ex_stage
       .clk_i,
       .rst_ni,
       .flush_i,
-      .debug_mode_i,
       .stall_st_pending_i,
       .no_st_pending_o,
       .fu_data_i             (lsu_data),
