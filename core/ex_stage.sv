@@ -258,7 +258,20 @@ module ex_stage
     // Information dedicated to RVFI - RVFI
     output [CVA6Cfg.PLEN-1:0] rvfi_mem_paddr_o,
     // Original instruction AES bits
-    input logic [5:0] orig_instr_aes_i
+    input logic [5:0] orig_instr_aes_i,
+    // Trigger module: load/store address and store data match point - TRIGGER MODULE
+    output logic sdtrig_lsu_valid_o,
+    output logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr_o,
+    output logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data_o,
+    output logic sdtrig_lsu_is_load_o,
+    output logic sdtrig_lsu_is_store_o,
+    output logic [2:0] sdtrig_lsu_size_o,
+    input exception_t sdtrig_lsu_ex_i,
+    // Trigger module: load data match point - TRIGGER MODULE
+    output logic sdtrig_ld_valid_o,
+    output logic [CVA6Cfg.XLEN-1:0] sdtrig_ld_data_o,
+    output logic [2:0] sdtrig_ld_size_o,
+    input exception_t sdtrig_ld_ex_i
 );
 
   // -------------------------
@@ -644,7 +657,18 @@ module ex_stage
       .pmpcfg_i,
       .pmpaddr_i,
       .rvfi_lsu_ctrl_o,
-      .rvfi_mem_paddr_o
+      .rvfi_mem_paddr_o,
+      .sdtrig_lsu_valid_o,
+      .sdtrig_lsu_vaddr_o,
+      .sdtrig_lsu_data_o,
+      .sdtrig_lsu_is_load_o,
+      .sdtrig_lsu_is_store_o,
+      .sdtrig_lsu_size_o,
+      .sdtrig_lsu_ex_i,
+      .sdtrig_ld_valid_o,
+      .sdtrig_ld_data_o,
+      .sdtrig_ld_size_o,
+      .sdtrig_ld_ex_i
   );
 
   if (CVA6Cfg.CvxifEn) begin : gen_cvxif

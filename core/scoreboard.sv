@@ -60,19 +60,21 @@ module scoreboard #(
 
     // instruction to issue logic, if issue_instr_valid and issue_ready is asserted, advance the issue pointer
     // Entry about the instruction to issue - ISSUE_READ_OPERANDS
-    output scoreboard_entry_t [CVA6Cfg.NrIssuePorts-1:0]       issue_instr_o,
+    output scoreboard_entry_t [CVA6Cfg.NrIssuePorts-1:0] issue_instr_o,
     // Instruction to issue - ISSUE_READ_OPERANDS
-    output logic              [CVA6Cfg.NrIssuePorts-1:0][31:0] orig_instr_o,
+    output logic [CVA6Cfg.NrIssuePorts-1:0][31:0] orig_instr_o,
     // Is there an instruction to issue - ISSUE_READ_OPERANDS
-    output logic              [CVA6Cfg.NrIssuePorts-1:0]       issue_instr_valid_o,
+    output logic [CVA6Cfg.NrIssuePorts-1:0] issue_instr_valid_o,
     // Issue stage acknowledge - ISSUE_READ_OPERANDS
-    input  logic              [CVA6Cfg.NrIssuePorts-1:0]       issue_ack_i,
+    input logic [CVA6Cfg.NrIssuePorts-1:0] issue_ack_i,
     // An exception has been detected in issue_read_operands - ISSUE_READ_OPERANDS
-    input  exception_t        [CVA6Cfg.NrIssuePorts-1:0]       issue_pcc_ex_i,
+    input exception_t [CVA6Cfg.NrIssuePorts-1:0] issue_pcc_ex_i,
+    // The execute triggers whose breakpoint comes before a PCC fault - CSR_REGFILE
+    input  logic              [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_exec_addr_prio_i,
     // The next instruction to be issued is also the next to be committed - ISSUE_READ_OPERANDS
-    output logic                                               backend_empty_o,
+    output logic backend_empty_o,
     // Forwarding - ISSUE_READ_OPERANDS
-    output forwarding_t                                        fwd_o,
+    output forwarding_t fwd_o,
 
     // Result from branch unit - EX_STAGE
     input bp_resolve_t resolved_branch_i,
@@ -177,7 +179,13 @@ module scoreboard #(
     for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
       if (decoded_instr_valid_i[i] && decoded_instr_ack_o[i] && !flush_unissued_instr_i) begin
         automatic scoreboard_entry_t new_sbe = decoded_instr_i[i];
-        if (CVA6Cfg.CheriPresent && issue_pcc_ex_i[i].valid && !(CVA6Cfg.DebugEn && new_sbe.ex.valid && new_sbe.ex.cause == riscv::DEBUG_REQUEST)) begin
+        // A PCC fault does not replace a debug request, or an execute address
+        // trigger breakpoint, which comes before the faults of the fetch. It
+        // replaces an execute data trigger breakpoint, which comes after them.
+        if (CVA6Cfg.CheriPresent && issue_pcc_ex_i[i].valid &&
+            !(CVA6Cfg.DebugEn && new_sbe.ex.valid && new_sbe.ex.cause == riscv::DEBUG_REQUEST) &&
+            !(CVA6Cfg.Sdtrig && new_sbe.ex.valid &&
+              (new_sbe.ex.sdtrig_hit & sdtrig_exec_addr_prio_i) != '0)) begin
           new_sbe.ex = issue_pcc_ex_i[i];
         end
         // the decoded instruction we put in there is valid (1st bit)
@@ -229,7 +237,9 @@ module scoreboard #(
         end
         // write the exception back if it is valid
         if (!mem_n[trans_id_i[i]].sbe.ex.valid) begin
-          if (ex_i[i].valid) mem_n[trans_id_i[i]].sbe.ex = ex_i[i];
+          // A load data trigger match (timing) is kept with its load, which still writes back
+          if (ex_i[i].valid || (CVA6Cfg.SdtrigMcontrol6LoadData && ex_i[i].timing))
+            mem_n[trans_id_i[i]].sbe.ex = ex_i[i];
           // write the fflags back from the FPU (exception valid is never set), leave tval intact
           else if(CVA6Cfg.FpPresent && (mem_q[trans_id_i[i]].sbe.fu == ariane_pkg::FPU || mem_q[trans_id_i[i]].sbe.fu == ariane_pkg::FPU_VEC)) begin
             mem_n[trans_id_i[i]].sbe.ex.cause = ex_i[i].cause;

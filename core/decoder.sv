@@ -110,7 +110,8 @@ module decoder
     output logic [31:0] orig_instr_o,
     // Is a control flow instruction - ISSUE_STAGE
     output logic is_control_flow_instr_o,
-    input debug_from_trigger_i,
+    // Execute trigger match on this instruction - TRIGGER MODULE
+    input exception_t sdtrig_exec_ex_i,
     // The int_mode for the next instruction - FRONTEND
     output logic int_mode_o
 );
@@ -2159,9 +2160,15 @@ module decoder
     interrupt_cause = '0;
     instruction_o.ex = ex_i;
     orig_instr_o = '0;
-    // look if we didn't already get an exception in any previous
-    // stage - we should not overwrite it as we retain order regarding the exception
-    if (~ex_i.valid) begin
+
+    // An execute trigger match comes before the instruction executes. Its
+    // breakpoint has a higher priority than any exception of the fetch.
+    if ((CVA6Cfg.SdtrigMcontrol6ExecAddr || CVA6Cfg.SdtrigMcontrol6ExecData) && sdtrig_exec_ex_i.valid) begin
+      instruction_o.ex = sdtrig_exec_ex_i;
+      if (CVA6Cfg.RVH) instruction_o.ex.gva = v_i;
+    end  // look if we didn't already get an exception in any previous
+         // stage - we should not overwrite it as we retain order regarding the exception
+    else if (~ex_i.valid) begin
       // if we didn't already get an exception save the instruction here as we may need it
       // in the commit stage if we got a access exception to one of the CSR registers
       if (CVA6Cfg.CvxifEn || CVA6Cfg.RVF || CVA6Cfg.ZKN)
@@ -2296,9 +2303,13 @@ module decoder
     end
 
     // a debug request has precendece over everything else
-    if ((CVA6Cfg.DebugEn && debug_req_i && !debug_mode_i) || (CVA6Cfg.SDTRIG && CVA6Cfg.Mcontrol6 && CVA6Cfg.DebugEn && !debug_mode_i && debug_from_trigger_i)) begin
+    if ((CVA6Cfg.DebugEn && debug_req_i && !debug_mode_i)) begin
       instruction_o.ex.valid = 1'b1;
       instruction_o.ex.cause = riscv::DEBUG_REQUEST;
     end
+    // An interrupt or a debug request taken in place of an execute trigger
+    // match leaves the trigger hit bits alone
+    if (!(instruction_o.ex.cause inside {riscv::BREAKPOINT, riscv::DEBUG_TRIGGER}))
+      instruction_o.ex.sdtrig_hit = '0;
   end
 endmodule

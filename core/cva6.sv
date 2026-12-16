@@ -50,6 +50,12 @@ module cva6
       logic [31:0] tinst;  // transformed instruction information
       logic gva;  // signals when a guest virtual address is written to tval
       logic valid;
+      // Trigger module: the exception is a load data trigger match, which breaks after its
+      // instruction retires (valid is clear until the commit stage takes it on the next one)
+      logic timing;
+      // Trigger module: the mcontrol6 triggers that matched, which set their hit bits when
+      // the exception is taken. Zero for every other exception.
+      logic [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_hit;
     },
 
     // cache request ports
@@ -663,8 +669,32 @@ module cva6
   //jvt
   jvt_t jvt;
   // trigger module
-  logic debug_from_trigger;
-  logic break_from_trigger;
+  logic sdtrig_commit_std_exception_valid;
+  logic [CVA6Cfg.XLEN-1:0] sdtrig_commit_action;
+  logic sdtrig_commit_icount_valid;
+  logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(
+CVA6Cfg.NrCommitPorts
+) : 1)-1:0] sdtrig_commit_icount_nr_instr;
+  // execute match point, one per issue port
+  logic [CVA6Cfg.NrIssuePorts-1:0][CVA6Cfg.VLEN-1:0] sdtrig_exec_pc;
+  logic [CVA6Cfg.NrIssuePorts-1:0][31:0] sdtrig_exec_instr;
+  logic [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_instr_valid;
+  exception_t [CVA6Cfg.NrIssuePorts-1:0] sdtrig_exec_ex;
+  logic [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_exec_addr_prio;
+  // load/store address and store data match point
+  logic sdtrig_lsu_valid, sdtrig_lsu_is_load, sdtrig_lsu_is_store;
+  logic [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr;
+  logic [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data;
+  logic [2:0] sdtrig_lsu_size;
+  exception_t sdtrig_lsu_ex;
+  // load data match point
+  logic sdtrig_ld_valid;
+  logic [CVA6Cfg.XLEN-1:0] sdtrig_ld_data;
+  logic [2:0] sdtrig_ld_size;
+  exception_t sdtrig_ld_ex;
+  logic sdtrig_amo_valid;
+  exception_t sdtrig_amo_ex;
+
   riscv::cbie_t mcbie, scbie, hcbie;
   logic mcbcfe, scbcfe, hcbcfe;
   // ----------------------------
@@ -844,7 +874,6 @@ module cva6
       .compressed_valid_o(x_compressed_valid),
       .compressed_req_o(x_compressed_req),
       .jvt_i(jvt),
-      .debug_from_trigger_i(debug_from_trigger),
       // DCACHE interfaces
       .dcache_req_ports_i(dcache_req_ports_cache_id),
       .dcache_req_ports_o(dcache_req_ports_id_cache),
@@ -853,7 +882,9 @@ module cva6
       .int_mode_resolved_branch_i(cva6_cheri_pkg::get_cap_reg_int_mode(
           resolved_branch.target_address
       )),
-      .mispredict_redirect_i(resolved_branch.is_mispredict)
+      .mispredict_redirect_i(resolved_branch.is_mispredict),
+      //Trigger Module execute match
+      .sdtrig_exec_ex_i(sdtrig_exec_ex)
   );
 
   logic [CVA6Cfg.NrWbPorts-1:0][CVA6Cfg.TRANS_ID_BITS-1:0] trans_id_ex_id;
@@ -1042,13 +1073,14 @@ module cva6
       .set_debug_pc_i(set_debug_pc),
 
       // Performance Counters
-      .stall_issue_o        (stall_issue),
+      .stall_issue_o          (stall_issue),
       //RVFI
-      .rvfi_issue_pointer_o (rvfi_issue_pointer),
-      .rvfi_commit_pointer_o(rvfi_commit_pointer),
-      .rvfi_rs1_o           (rvfi_rs1),
-      .rvfi_rs2_o           (rvfi_rs2),
-      .orig_instr_aes_bits  (orig_instr_aes)
+      .rvfi_issue_pointer_o   (rvfi_issue_pointer),
+      .rvfi_commit_pointer_o  (rvfi_commit_pointer),
+      .rvfi_rs1_o             (rvfi_rs1),
+      .rvfi_rs2_o             (rvfi_rs2),
+      .orig_instr_aes_bits    (orig_instr_aes),
+      .sdtrig_exec_addr_prio_i(sdtrig_exec_addr_prio)
   );
 
   // ---------
@@ -1205,7 +1237,19 @@ module cva6
       .pmpaddr_i               (pmpaddr),
       //RVFI
       .rvfi_lsu_ctrl_o         (rvfi_lsu_ctrl),
-      .rvfi_mem_paddr_o        (rvfi_mem_paddr)
+      .rvfi_mem_paddr_o        (rvfi_mem_paddr),
+      //Trigger module command signals
+      .sdtrig_lsu_valid_o      (sdtrig_lsu_valid),
+      .sdtrig_lsu_vaddr_o      (sdtrig_lsu_vaddr),
+      .sdtrig_lsu_data_o       (sdtrig_lsu_data),
+      .sdtrig_lsu_is_load_o    (sdtrig_lsu_is_load),
+      .sdtrig_lsu_is_store_o   (sdtrig_lsu_is_store),
+      .sdtrig_lsu_size_o       (sdtrig_lsu_size),
+      .sdtrig_lsu_ex_i         (sdtrig_lsu_ex),
+      .sdtrig_ld_valid_o       (sdtrig_ld_valid),
+      .sdtrig_ld_data_o        (sdtrig_ld_data),
+      .sdtrig_ld_size_o        (sdtrig_ld_size),
+      .sdtrig_ld_ex_i          (sdtrig_ld_ex)
   );
 
   // ---------
@@ -1223,45 +1267,50 @@ module cva6
   ) commit_stage_i (
       .clk_i,
       .rst_ni,
-      .halt_i                (halt_ctrl),
-      .flush_dcache_i        (dcache_flush_ctrl_cache),
-      .exception_o           (ex_commit),
-      .dirty_fp_state_o      (dirty_fp_state),
-      .single_step_i         (single_step_csr_commit || single_step_acc_commit),
-      .halt_for_single_step_i(halt_for_single_step),
-      .commit_single_step_o  (commit_single_step),
-      .commit_instr_i        (commit_instr_id_commit),
-      .commit_drop_i         (commit_drop_id_commit),
-      .commit_ack_o          (commit_ack_commit_id),
-      .commit_macro_ack_o    (commit_macro_ack),
-      .waddr_o               (waddr_commit_id),
-      .wdata_o               (wdata_commit_id),
-      .we_gpr_o              (we_gpr_commit_id),
-      .we_fpr_o              (we_fpr_commit_id),
-      .amo_resp_i            (amo_resp),
-      .amo_cap_filter_i      (amo_cap_filter),
-      .pcc_i                 (commit_pcc),
-      .pc_o                  (pc_commit),
-      .dii_id_o              (dii_id_commit),
-      .csr_op_o              (csr_op_commit_csr),
-      .csr_op_is_imm_o       (csr_op_is_imm_commit_csr),
-      .csr_wdata_o           (csr_wdata_commit_csr),
-      .csr_rdata_i           (csr_rdata_csr_commit),
-      .csr_write_fflags_o    (csr_write_fflags_commit_cs),
-      .csr_exception_i       (csr_exception_csr_commit),
-      .commit_lsu_o          (lsu_commit_commit_ex),
-      .commit_lsu_ready_i    (lsu_commit_ready_ex_commit),
-      .commit_tran_id_o      (lsu_commit_trans_id),
-      .amo_valid_commit_o    (amo_valid_commit),
-      .no_st_pending_i       (no_st_pending_commit),
-      .commit_csr_o          (csr_commit_commit_ex),
-      .fence_i_o             (fence_i_commit_controller),
-      .fence_o               (fence_commit_controller),
-      .flush_commit_o        (flush_commit),
-      .sfence_vma_o          (sfence_vma_commit_controller),
-      .hfence_vvma_o         (hfence_vvma_commit_controller),
-      .hfence_gvma_o         (hfence_gvma_commit_controller),
-      .break_from_trigger_i  (break_from_trigger)
+      .halt_i                             (halt_ctrl),
+      .flush_dcache_i                     (dcache_flush_ctrl_cache),
+      .exception_o                        (ex_commit),
+      .dirty_fp_state_o                   (dirty_fp_state),
+      .single_step_i                      (single_step_csr_commit || single_step_acc_commit),
+      .halt_for_single_step_i             (halt_for_single_step),
+      .commit_single_step_o               (commit_single_step),
+      .commit_instr_i                     (commit_instr_id_commit),
+      .commit_drop_i                      (commit_drop_id_commit),
+      .commit_ack_o                       (commit_ack_commit_id),
+      .commit_macro_ack_o                 (commit_macro_ack),
+      .waddr_o                            (waddr_commit_id),
+      .wdata_o                            (wdata_commit_id),
+      .we_gpr_o                           (we_gpr_commit_id),
+      .we_fpr_o                           (we_fpr_commit_id),
+      .amo_resp_i                         (amo_resp),
+      .amo_cap_filter_i                   (amo_cap_filter),
+      .pcc_i                              (commit_pcc),
+      .pc_o                               (pc_commit),
+      .dii_id_o                           (dii_id_commit),
+      .csr_op_o                           (csr_op_commit_csr),
+      .csr_op_is_imm_o                    (csr_op_is_imm_commit_csr),
+      .csr_wdata_o                        (csr_wdata_commit_csr),
+      .csr_rdata_i                        (csr_rdata_csr_commit),
+      .csr_write_fflags_o                 (csr_write_fflags_commit_cs),
+      .csr_exception_i                    (csr_exception_csr_commit),
+      .commit_lsu_o                       (lsu_commit_commit_ex),
+      .commit_lsu_ready_i                 (lsu_commit_ready_ex_commit),
+      .commit_tran_id_o                   (lsu_commit_trans_id),
+      .amo_valid_commit_o                 (amo_valid_commit),
+      .no_st_pending_i                    (no_st_pending_commit),
+      .commit_csr_o                       (csr_commit_commit_ex),
+      .fence_i_o                          (fence_i_commit_controller),
+      .fence_o                            (fence_commit_controller),
+      .flush_commit_o                     (flush_commit),
+      .sfence_vma_o                       (sfence_vma_commit_controller),
+      .hfence_vvma_o                      (hfence_vvma_commit_controller),
+      .hfence_gvma_o                      (hfence_gvma_commit_controller),
+      .debug_mode_i                       (debug_mode),
+      .sdtrig_commit_std_exception_valid_i(sdtrig_commit_std_exception_valid),
+      .sdtrig_commit_icount_valid_i       (sdtrig_commit_icount_valid),
+      .sdtrig_commit_action_i             (sdtrig_commit_action),
+      .sdtrig_commit_icount_nr_instr_i    (sdtrig_commit_icount_nr_instr),
+      .sdtrig_amo_ex_i                    (sdtrig_amo_ex)
   );
 
   assign commit_ack = commit_macro_ack & ~commit_drop_id_commit;
@@ -1269,6 +1318,22 @@ module cva6
   // ---------
   // CSR
   // ---------
+
+  // Trigger module: execute match point. The instruction bits of a compressed
+  // instruction are its 16 bits, zero-extended.
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; ++i) begin : gen_sdtrig_exec
+    assign sdtrig_exec_pc[i] = fetch_entry_if_id[i].address;
+    assign sdtrig_exec_instr[i] = (fetch_entry_if_id[i].instruction[1:0] != 2'b11) ?
+        {16'b0, fetch_entry_if_id[i].instruction[15:0]} : fetch_entry_if_id[i].instruction;
+    assign sdtrig_exec_instr_valid[i] = !fetch_entry_if_id[i].ex.valid;
+  end
+  // Trigger module: an AMO or lr returns its value when it commits, on port 0
+  assign sdtrig_amo_valid = CVA6Cfg.RVA && amo_resp.ack && ariane_pkg::is_amo(
+      commit_instr_id_commit[0].op
+  ) && !ariane_pkg::is_amo_sc(
+      commit_instr_id_commit[0].op
+  );
+
   csr_regfile #(
       .CVA6Cfg           (CVA6Cfg),
       .exception_t       (exception_t),
@@ -1281,104 +1346,123 @@ module cva6
       .clk_i,
       .rst_ni,
       .time_irq_i,
-      .flush_o                 (flush_csr_ctrl),
-      .halt_csr_o              (halt_csr_ctrl),
-      .commit_instr_i          (commit_instr_id_commit[0]),
-      .commit_ack_i            (commit_ack),
-      .boot_addr_i             (boot_addr_i),
-      .hart_id_i               (hart_id_i[CVA6Cfg.XLEN-1:0]),
-      .ex_i                    (ex_commit),
-      .csr_op_i                (csr_op_commit_csr),
-      .csr_op_is_imm_i         (csr_op_is_imm_commit_csr),
-      .csr_addr_i              (csr_addr_ex_csr),
-      .csr_wdata_i             (csr_wdata_commit_csr),
-      .csr_rdata_o             (csr_rdata_csr_commit),
-      .dirty_fp_state_i        (dirty_fp_state),
-      .csr_write_fflags_i      (csr_write_fflags_commit_cs),
-      .dirty_v_state_i         (dirty_v_state),
-      .pc_i                    (pc_commit),
-      .csr_exception_o         (csr_exception_csr_commit),
-      .epc_o                   (epc_commit_pcgen),
-      .eret_o                  (eret),
-      .trap_vector_base_o      (trap_vector_base_commit_pcgen),
-      .priv_lvl_o              (priv_lvl),
-      .cheri_en_o              (cheri_en),
-      .v_o                     (v),
-      .acc_fflags_ex_i         (acc_resp_fflags),
-      .acc_fflags_ex_valid_i   (acc_resp_fflags_valid),
-      .fs_o                    (fs),
-      .vfs_o                   (vfs),
-      .fflags_o                (fflags_csr_commit),
-      .frm_o                   (frm_csr_id_issue_ex),
-      .fprec_o                 (fprec_csr_ex),
-      .vs_o                    (vs),
-      .irq_ctrl_o              (irq_ctrl_csr_id),
-      .en_translation_o        (enable_translation_csr_ex),
-      .en_g_translation_o      (enable_g_translation_csr_ex),
-      .en_ld_st_translation_o  (en_ld_st_translation_csr_ex),
+      .flush_o(flush_csr_ctrl),
+      .halt_csr_o(halt_csr_ctrl),
+      .commit_instr_i(commit_instr_id_commit[0]),
+      .commit_ack_i(commit_ack),
+      .boot_addr_i(boot_addr_i),
+      .hart_id_i(hart_id_i[CVA6Cfg.XLEN-1:0]),
+      .ex_i(ex_commit),
+      .csr_op_i(csr_op_commit_csr),
+      .csr_op_is_imm_i(csr_op_is_imm_commit_csr),
+      .csr_addr_i(csr_addr_ex_csr),
+      .csr_wdata_i(csr_wdata_commit_csr),
+      .csr_rdata_o(csr_rdata_csr_commit),
+      .dirty_fp_state_i(dirty_fp_state),
+      .csr_write_fflags_i(csr_write_fflags_commit_cs),
+      .dirty_v_state_i(dirty_v_state),
+      .pc_i(pc_commit),
+      .csr_exception_o(csr_exception_csr_commit),
+      .epc_o(epc_commit_pcgen),
+      .eret_o(eret),
+      .trap_vector_base_o(trap_vector_base_commit_pcgen),
+      .priv_lvl_o(priv_lvl),
+      .cheri_en_o(cheri_en),
+      .v_o(v),
+      .acc_fflags_ex_i(acc_resp_fflags),
+      .acc_fflags_ex_valid_i(acc_resp_fflags_valid),
+      .fs_o(fs),
+      .vfs_o(vfs),
+      .fflags_o(fflags_csr_commit),
+      .frm_o(frm_csr_id_issue_ex),
+      .fprec_o(fprec_csr_ex),
+      .vs_o(vs),
+      .irq_ctrl_o(irq_ctrl_csr_id),
+      .en_translation_o(enable_translation_csr_ex),
+      .en_g_translation_o(enable_g_translation_csr_ex),
+      .en_ld_st_translation_o(en_ld_st_translation_csr_ex),
       .en_ld_st_g_translation_o(en_ld_st_g_translation_csr_ex),
-      .ld_st_priv_lvl_o        (ld_st_priv_lvl_csr_ex),
-      .ld_st_v_o               (ld_st_v_csr_ex),
-      .csr_hs_ld_st_inst_i     (csr_hs_ld_st_inst_ex),
-      .sum_o                   (sum_csr_ex),
-      .vs_sum_o                (vs_sum_csr_ex),
-      .mxr_o                   (mxr_csr_ex),
-      .vmxr_o                  (vmxr_csr_ex),
-      .satp_ppn_o              (satp_ppn_csr_ex),
-      .asid_o                  (asid_csr_ex),
-      .vsatp_ppn_o             (vsatp_ppn_csr_ex),
-      .vs_asid_o               (vs_asid_csr_ex),
-      .hgatp_ppn_o             (hgatp_ppn_csr_ex),
-      .vmid_o                  (vmid_csr_ex),
+      .ld_st_priv_lvl_o(ld_st_priv_lvl_csr_ex),
+      .ld_st_v_o(ld_st_v_csr_ex),
+      .csr_hs_ld_st_inst_i(csr_hs_ld_st_inst_ex),
+      .sum_o(sum_csr_ex),
+      .vs_sum_o(vs_sum_csr_ex),
+      .mxr_o(mxr_csr_ex),
+      .vmxr_o(vmxr_csr_ex),
+      .satp_ppn_o(satp_ppn_csr_ex),
+      .asid_o(asid_csr_ex),
+      .vsatp_ppn_o(vsatp_ppn_csr_ex),
+      .vs_asid_o(vs_asid_csr_ex),
+      .hgatp_ppn_o(hgatp_ppn_csr_ex),
+      .vmid_o(vmid_csr_ex),
       .irq_i,
       .ipi_i,
       .debug_req_i,
-      .set_debug_pc_o          (set_debug_pc),
-      .cap_yrg_o               (cap_yrg_ex),
-      .cap_yrge_o              (cap_yrge_ex),
-      .tvm_o                   (tvm_csr_id),
-      .tw_o                    (tw_csr_id),
-      .vtw_o                   (vtw_csr_id),
-      .tsr_o                   (tsr_csr_id),
-      .hu_o                    (hu),
-      .ddc_o                   (ddc),
-      .debug_mode_o            (debug_mode),
-      .stop_count_debug_o      (stop_count_debug),
-      .single_step_o           (single_step_csr_commit),
-      .halt_for_single_step_o  (halt_for_single_step),
-      .commit_single_step_i    (commit_single_step),
-      .icache_en_o             (icache_en_csr),
-      .dcache_en_o             (dcache_en_csr),
-      .dcache_scrub_en_o       (dcache_scrub_en_csr),
-      .dcache_scrub_period_o   (dcache_scrub_period_csr),
-      .dcache_scrub_cycle_i    (dcache_scrub_cycle_csr),
-      .dcache_dat_cor_err_i    (dcache_dat_cor_err_csr),
-      .dcache_dat_unc_err_i    (dcache_dat_unc_err_csr),
-      .dcache_dir_cor_err_i    (dcache_dir_cor_err_csr),
-      .dcache_dir_unc_err_i    (dcache_dir_unc_err_csr),
-      .acc_cons_en_o           (acc_cons_en_csr),
-      .perf_addr_o             (addr_csr_perf),
-      .perf_data_o             (data_csr_perf),
-      .perf_data_i             (data_perf_csr),
-      .perf_we_o               (we_csr_perf),
-      .pmpcfg_o                (pmpcfg),
-      .pmpaddr_o               (pmpaddr),
-      .mcountinhibit_o         (mcountinhibit_csr_perf),
-      .mcbie_o                 (mcbie),
-      .scbie_o                 (scbie),
-      .hcbie_o                 (hcbie),
-      .mcbcfe_o                (mcbcfe),
-      .scbcfe_o                (scbcfe),
-      .hcbcfe_o                (hcbcfe),
-      .jvt_o                   (jvt),
+      .set_debug_pc_o(set_debug_pc),
+      .cap_yrg_o(cap_yrg_ex),
+      .cap_yrge_o(cap_yrge_ex),
+      .tvm_o(tvm_csr_id),
+      .tw_o(tw_csr_id),
+      .vtw_o(vtw_csr_id),
+      .tsr_o(tsr_csr_id),
+      .hu_o(hu),
+      .ddc_o(ddc),
+      .debug_mode_o(debug_mode),
+      .stop_count_debug_o(stop_count_debug),
+      .single_step_o(single_step_csr_commit),
+      .halt_for_single_step_o(halt_for_single_step),
+      .commit_single_step_i(commit_single_step),
+      .icache_en_o(icache_en_csr),
+      .dcache_en_o(dcache_en_csr),
+      .dcache_scrub_en_o(dcache_scrub_en_csr),
+      .dcache_scrub_period_o(dcache_scrub_period_csr),
+      .dcache_scrub_cycle_i(dcache_scrub_cycle_csr),
+      .dcache_dat_cor_err_i(dcache_dat_cor_err_csr),
+      .dcache_dat_unc_err_i(dcache_dat_unc_err_csr),
+      .dcache_dir_cor_err_i(dcache_dir_cor_err_csr),
+      .dcache_dir_unc_err_i(dcache_dir_unc_err_csr),
+      .acc_cons_en_o(acc_cons_en_csr),
+      .perf_addr_o(addr_csr_perf),
+      .perf_data_o(data_csr_perf),
+      .perf_data_i(data_perf_csr),
+      .perf_we_o(we_csr_perf),
+      .pmpcfg_o(pmpcfg),
+      .pmpaddr_o(pmpaddr),
+      .mcountinhibit_o(mcountinhibit_csr_perf),
+      .mcbie_o(mcbie),
+      .scbie_o(scbie),
+      .hcbie_o(hcbie),
+      .mcbcfe_o(mcbcfe),
+      .scbcfe_o(scbcfe),
+      .hcbcfe_o(hcbcfe),
+      .jvt_o(jvt),
       //RVFI
-      .rvfi_csr_o              (rvfi_csr),
-      // Trigger Signals
-      .debug_from_trigger_o    (debug_from_trigger),
-      .vaddr_from_lsu_i        (rvfi_lsu_ctrl.vaddr),
-      .orig_instr_i            (orig_instr_id_issue),
-      .store_result_i          (reg_to_x(store_result_ex_id)),
-      .break_from_trigger_o    (break_from_trigger)
+      .rvfi_csr_o(rvfi_csr),
+      // Trigger module
+      .sdtrig_exec_pc_i(sdtrig_exec_pc),
+      .sdtrig_exec_instr_i(sdtrig_exec_instr),
+      .sdtrig_exec_instr_valid_i(sdtrig_exec_instr_valid),
+      .sdtrig_exec_ex_o(sdtrig_exec_ex),
+      .sdtrig_exec_addr_prio_o(sdtrig_exec_addr_prio),
+      .sdtrig_lsu_valid_i(sdtrig_lsu_valid),
+      .sdtrig_lsu_vaddr_i(sdtrig_lsu_vaddr),
+      .sdtrig_lsu_data_i(sdtrig_lsu_data),
+      .sdtrig_lsu_is_load_i(sdtrig_lsu_is_load),
+      .sdtrig_lsu_is_store_i(sdtrig_lsu_is_store),
+      .sdtrig_lsu_size_i(sdtrig_lsu_size),
+      .sdtrig_lsu_ex_o(sdtrig_lsu_ex),
+      .sdtrig_ld_valid_i(sdtrig_ld_valid),
+      .sdtrig_ld_data_i(sdtrig_ld_data),
+      .sdtrig_ld_size_i(sdtrig_ld_size),
+      .sdtrig_ld_ex_o(sdtrig_ld_ex),
+      .sdtrig_amo_valid_i(sdtrig_amo_valid),
+      .sdtrig_amo_data_i(amo_resp.result[CVA6Cfg.XLEN-1:0]),
+      .sdtrig_amo_size_i(ariane_pkg::extract_transfer_size(commit_instr_id_commit[0].op)),
+      .sdtrig_amo_ex_o(sdtrig_amo_ex),
+      .sdtrig_commit_std_exception_valid_o(sdtrig_commit_std_exception_valid),
+      .sdtrig_commit_icount_valid_o(sdtrig_commit_icount_valid),
+      .sdtrig_commit_action_o(sdtrig_commit_action),
+      .sdtrig_commit_icount_nr_instr_o(sdtrig_commit_icount_nr_instr)
   );
 
   // ------------------------
