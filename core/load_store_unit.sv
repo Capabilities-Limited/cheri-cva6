@@ -180,19 +180,19 @@ module load_store_unit
     output logic      [CVA6Cfg.PLEN-1:0] rvfi_mem_paddr_o,
 
     // Trigger module: load/store address and store data match point
-    output logic                         sdtrig_lsu_valid_o,
-    output logic      [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr_o,
-    output logic      [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data_o,
-    output logic                         sdtrig_lsu_is_load_o,
-    output logic                         sdtrig_lsu_is_store_o,
+    output logic                          sdtrig_lsu_valid_o,
+    output logic       [CVA6Cfg.VLEN-1:0] sdtrig_lsu_vaddr_o,
+    output logic       [CVA6Cfg.XLEN-1:0] sdtrig_lsu_data_o,
+    output logic                          sdtrig_lsu_is_load_o,
+    output logic                          sdtrig_lsu_is_store_o,
     // access size of the request, as extract_transfer_size encodes it
-    output logic      [               2:0] sdtrig_lsu_size_o,
-    input  exception_t                   sdtrig_lsu_ex_i,
+    output logic       [             2:0] sdtrig_lsu_size_o,
+    input  exception_t                    sdtrig_lsu_ex_i,
     // Trigger module: load data match point
-    output logic                         sdtrig_ld_valid_o,
-    output logic      [CVA6Cfg.XLEN-1:0] sdtrig_ld_data_o,
-    output logic      [               2:0] sdtrig_ld_size_o,
-    input  exception_t                   sdtrig_ld_ex_i
+    output logic                          sdtrig_ld_valid_o,
+    output logic       [CVA6Cfg.XLEN-1:0] sdtrig_ld_data_o,
+    output logic       [             2:0] sdtrig_ld_size_o,
+    input  exception_t                    sdtrig_ld_ex_i
 );
 
   // data is misaligned
@@ -264,7 +264,7 @@ module load_store_unit
   logic                             ld_valid;
   logic [CVA6Cfg.TRANS_ID_BITS-1:0] ld_trans_id;
   logic [       CVA6Cfg.REGLEN-1:0] ld_result;
-  logic [                      2:0] ld_size, load_size;
+  logic [2:0] ld_size, load_size;
   logic                             st_valid;
   logic                             st_is_actually_lr;
   logic [CVA6Cfg.TRANS_ID_BITS-1:0] st_trans_id;
@@ -311,8 +311,11 @@ module load_store_unit
     assign sdtrig_lsu_vaddr_o = lsu_ctrl.vaddr;
     assign sdtrig_lsu_data_o = lsu_ctrl.data[CVA6Cfg.XLEN-1:0];
     assign sdtrig_lsu_size_o = extract_transfer_size(lsu_ctrl.operation);
-    assign sdtrig_lsu_is_load_o = (lsu_ctrl.fu == LOAD) ||
-        (CVA6Cfg.RVA && is_amo(lsu_ctrl.operation) && !is_amo_sc(lsu_ctrl.operation));
+    assign sdtrig_lsu_is_load_o = (lsu_ctrl.fu == LOAD) || (CVA6Cfg.RVA && is_amo(
+        lsu_ctrl.operation
+    ) && !is_amo_sc(
+        lsu_ctrl.operation
+    ));
     assign sdtrig_lsu_is_store_o = (lsu_ctrl.fu == STORE) &&
         !(CVA6Cfg.RVA && lsu_ctrl.operation inside {[AMO_LRB : AMO_LRY]});
     assign pre_mmu_exception = sdtrig_lsu_ex_i.valid ? sdtrig_lsu_ex_i :

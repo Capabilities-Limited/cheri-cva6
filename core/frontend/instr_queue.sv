@@ -424,7 +424,7 @@ module instr_queue
       idx_is_d = '0;
       fetch_entry_o[0].instruction = instr_data_out[0].instr;
       if (CVA6Cfg.RVFI_DII) fetch_entry_o[0].dii_id = instr_data_out[0].dii_id;
-      fetch_entry_o[0].address  = pc_q;
+      fetch_entry_o[0].address = pc_q;
 
       fetch_entry_o[0].ex.valid = instr_data_out[0].ex != ariane_pkg::FE_NONE;
       fetch_entry_o[0].ex.timing = 1'b0;

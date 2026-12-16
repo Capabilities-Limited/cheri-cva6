@@ -236,7 +236,9 @@ module csr_regfile
     output exception_t sdtrig_amo_ex_o,
     // Trigger module: actions the commit stage takes
     output logic sdtrig_commit_icount_valid_o,
-    output logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(CVA6Cfg.NrCommitPorts) : 1)-1:0] sdtrig_commit_icount_nr_instr_o,
+    output logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(
+CVA6Cfg.NrCommitPorts
+) : 1)-1:0] sdtrig_commit_icount_nr_instr_o,
     output logic [CVA6Cfg.XLEN-1:0] sdtrig_commit_action_o,
     output logic sdtrig_commit_std_exception_valid_o
 );
@@ -1382,8 +1384,8 @@ module csr_regfile
       medeleg_d = medeleg_q;
       mideleg_d = mideleg_q;
     end
-    mip_d = mip_q;
-    mie_d = mie_q;
+    mip_d        = mip_q;
+    mie_d        = mie_q;
     mepc_d       = mepc_q;
     mcause_d     = mcause_q;
     mcounteren_d = mcounteren_q;
@@ -3698,52 +3700,54 @@ module csr_regfile
       ) trigger_module_i (
           .clk_i,
           .rst_ni,
-          .priv_lvl_i                         (priv_lvl_o),
-          .v_i                                (v_o),
-          .debug_mode_i                       (debug_mode_q),
-          .mstatus_mie_i                      (mstatus_q.mie),
-          .mstatus_sie_i                      (mstatus_q.sie),
-          .medeleg_breakpoint_i               (CVA6Cfg.RVS && medeleg_q[riscv::BREAKPOINT[$clog2(CVA6Cfg.XLEN)-1:0]]),
-          .scontext_i                         (scontext_q),
-          .tselect_i                          (tselect_to_tm),
-          .tdata1_i                           (tdata1_to_tm),
-          .tdata2_i                           (tdata2_to_tm),
-          .tdata3_i                           (tdata3_to_tm),
-          .tselect_we                         (tselect_we),
-          .tdata1_we                          (tdata1_we),
-          .tdata2_we                          (tdata2_we),
-          .tdata3_we                          (tdata3_we),
-          .tselect_o                          (tselect_from_tm),
-          .tdata1_o                           (tdata1_from_tm),
-          .tdata2_o                           (tdata2_from_tm),
-          .tdata3_o                           (tdata3_from_tm),
-          .flush_o                            (flush_from_tm),
-          .exec_pc_i                          (sdtrig_exec_pc_i),
-          .exec_instr_i                       (sdtrig_exec_instr_i),
-          .exec_instr_valid_i                 (sdtrig_exec_instr_valid_i),
-          .exec_ex_o                          (sdtrig_exec_ex_o),
-          .exec_addr_prio_o                   (sdtrig_exec_addr_prio_o),
-          .lsu_valid_i                        (sdtrig_lsu_valid_i),
-          .lsu_vaddr_i                        (sdtrig_lsu_vaddr_i),
-          .lsu_data_i                         (sdtrig_lsu_data_i),
-          .lsu_is_load_i                      (sdtrig_lsu_is_load_i),
-          .lsu_is_store_i                     (sdtrig_lsu_is_store_i),
-          .lsu_size_i                         (sdtrig_lsu_size_i),
-          .lsu_ex_o                           (sdtrig_lsu_ex_o),
-          .ld_valid_i                         (sdtrig_ld_valid_i),
-          .ld_data_i                          (sdtrig_ld_data_i),
-          .ld_size_i                          (sdtrig_ld_size_i),
-          .ld_ex_o                            (sdtrig_ld_ex_o),
-          .amo_valid_i                        (sdtrig_amo_valid_i),
-          .amo_data_i                         (sdtrig_amo_data_i),
-          .amo_size_i                         (sdtrig_amo_size_i),
-          .amo_ex_o                           (sdtrig_amo_ex_o),
-          .commit_ack_i                       (commit_ack_i),
-          .ex_i                               (ex_i),
+          .priv_lvl_i(priv_lvl_o),
+          .v_i(v_o),
+          .debug_mode_i(debug_mode_q),
+          .mstatus_mie_i(mstatus_q.mie),
+          .mstatus_sie_i(mstatus_q.sie),
+          .medeleg_breakpoint_i(CVA6Cfg.RVS && medeleg_q[riscv::BREAKPOINT[$clog2(
+              CVA6Cfg.XLEN
+          )-1:0]]),
+          .scontext_i(scontext_q),
+          .tselect_i(tselect_to_tm),
+          .tdata1_i(tdata1_to_tm),
+          .tdata2_i(tdata2_to_tm),
+          .tdata3_i(tdata3_to_tm),
+          .tselect_we(tselect_we),
+          .tdata1_we(tdata1_we),
+          .tdata2_we(tdata2_we),
+          .tdata3_we(tdata3_we),
+          .tselect_o(tselect_from_tm),
+          .tdata1_o(tdata1_from_tm),
+          .tdata2_o(tdata2_from_tm),
+          .tdata3_o(tdata3_from_tm),
+          .flush_o(flush_from_tm),
+          .exec_pc_i(sdtrig_exec_pc_i),
+          .exec_instr_i(sdtrig_exec_instr_i),
+          .exec_instr_valid_i(sdtrig_exec_instr_valid_i),
+          .exec_ex_o(sdtrig_exec_ex_o),
+          .exec_addr_prio_o(sdtrig_exec_addr_prio_o),
+          .lsu_valid_i(sdtrig_lsu_valid_i),
+          .lsu_vaddr_i(sdtrig_lsu_vaddr_i),
+          .lsu_data_i(sdtrig_lsu_data_i),
+          .lsu_is_load_i(sdtrig_lsu_is_load_i),
+          .lsu_is_store_i(sdtrig_lsu_is_store_i),
+          .lsu_size_i(sdtrig_lsu_size_i),
+          .lsu_ex_o(sdtrig_lsu_ex_o),
+          .ld_valid_i(sdtrig_ld_valid_i),
+          .ld_data_i(sdtrig_ld_data_i),
+          .ld_size_i(sdtrig_ld_size_i),
+          .ld_ex_o(sdtrig_ld_ex_o),
+          .amo_valid_i(sdtrig_amo_valid_i),
+          .amo_data_i(sdtrig_amo_data_i),
+          .amo_size_i(sdtrig_amo_size_i),
+          .amo_ex_o(sdtrig_amo_ex_o),
+          .commit_ack_i(commit_ack_i),
+          .ex_i(ex_i),
           .sdtrig_commit_std_exception_valid_o(sdtrig_commit_std_exception_valid),
-          .sdtrig_commit_icount_valid_o       (sdtrig_commit_icount_valid_o),
-          .sdtrig_commit_action_o             (sdtrig_commit_action_o),
-          .sdtrig_commit_icount_nr_instr_o    (sdtrig_commit_icount_nr_instr_o)
+          .sdtrig_commit_icount_valid_o(sdtrig_commit_icount_valid_o),
+          .sdtrig_commit_action_o(sdtrig_commit_action_o),
+          .sdtrig_commit_icount_nr_instr_o(sdtrig_commit_icount_nr_instr_o)
       );
     end else begin : tm_gen_disabled
       assign tdata1_from_tm = '0;

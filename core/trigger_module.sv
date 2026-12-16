@@ -114,10 +114,9 @@ CVA6Cfg.NrCommitPorts
   localparam int unsigned TselectW = NrTriggers > 1 ? $clog2(NrTriggers) : 1;
 
   // napot_mask: the bits a NAPOT match compares (see trigger_groups)
-  function automatic logic std_match(input logic [CVA6Cfg.XLEN-1:0] tdata2_ref,
-                                     input logic [CVA6Cfg.XLEN-1:0] comp_val,
-                                     input logic [3:0] match_type,
-                                     input logic [CVA6Cfg.XLEN-1:0] napot_mask);
+  function automatic logic std_match(
+      input logic [CVA6Cfg.XLEN-1:0] tdata2_ref, input logic [CVA6Cfg.XLEN-1:0] comp_val,
+      input logic [3:0] match_type, input logic [CVA6Cfg.XLEN-1:0] napot_mask);
     logic match;
     match = 1'b0;
     unique case (match_type)
@@ -183,7 +182,9 @@ CVA6Cfg.NrCommitPorts
     endcase
     return std_match(
         (match_type inside {4'd4, 4'd5, 4'd12, 4'd13}) ? tdata2_ref : (tdata2_ref & mask),
-        comp_val & mask, match_type, napot_mask
+        comp_val & mask,
+        match_type,
+        napot_mask
     );
   endfunction
 
@@ -274,19 +275,19 @@ CVA6Cfg.NrCommitPorts
       if (CVA6Cfg.SdtrigSupportTextra) begin
         if (CVA6Cfg.IS_XLEN32)
           scontext_match[i] = match_scontext32(
-              scontext_i[31:0],
-              textra32_tdata3_q[i].sselect,
-              textra32_tdata3_q[i].sbytemask,
-              textra32_tdata3_q[i].svalue,
-              1'b0
+            scontext_i[31:0],
+            textra32_tdata3_q[i].sselect,
+            textra32_tdata3_q[i].sbytemask,
+            textra32_tdata3_q[i].svalue,
+            1'b0
           );
         else
           scontext_match[i] = match_scontext64(
-              scontext_i[31:0],
-              textra64_tdata3_q[i].sselect,
-              textra64_tdata3_q[i].sbytemask,
-              textra64_tdata3_q[i].svalue,
-              1'b1
+            scontext_i[31:0],
+            textra64_tdata3_q[i].sselect,
+            textra64_tdata3_q[i].sbytemask,
+            textra64_tdata3_q[i].svalue,
+            1'b1
           );
       end
     end
@@ -302,11 +303,11 @@ CVA6Cfg.NrCommitPorts
       mc6_enabled[i] = CVA6Cfg.Sdtrig && CVA6Cfg.SdtrigMcontrol6 && i < CVA6Cfg.SdtrigNrTriggers &&
           trigger_type_q[i] == 4'd6 && !debug_mode_i && scontext_match[i] &&
           mode_match(
-          trigger_32_tdata1_q[i].mc6_type.m,
-          trigger_32_tdata1_q[i].mc6_type.s,
-          trigger_32_tdata1_q[i].mc6_type.u,
-          trigger_32_tdata1_q[i].mc6_type.vs,
-          trigger_32_tdata1_q[i].mc6_type.vu
+        trigger_32_tdata1_q[i].mc6_type.m,
+        trigger_32_tdata1_q[i].mc6_type.s,
+        trigger_32_tdata1_q[i].mc6_type.u,
+        trigger_32_tdata1_q[i].mc6_type.vs,
+        trigger_32_tdata1_q[i].mc6_type.vu
       ) && (trigger_32_tdata1_q[i].mc6_type.action != '0 || native_allowed);
       mc6_chain[i] = CVA6Cfg.SdtrigTriggerChaining && trigger_32_tdata1_q[i].mc6_type.chain;
       mc6_dbg[i] = CVA6Cfg.DebugEn && CVA6Cfg.SdtrigSupportedActions[1] &&
@@ -354,8 +355,7 @@ CVA6Cfg.NrCommitPorts
   // actions fire, Debug Mode entry wins, and only the groups that enter Debug
   // Mode report a hit.
   function automatic exception_t resolve(input logic [NrTriggers-1:0] matched,
-                                         input logic [CVA6Cfg.XLEN-1:0] tval,
-                                         input logic timing);
+                                         input logic [CVA6Cfg.XLEN-1:0] tval, input logic timing);
     exception_t ex;
     logic [NrTriggers-1:0] hit_bp, hit_dbg;
     ex = '0;
@@ -391,19 +391,19 @@ CVA6Cfg.NrCommitPorts
         if (mc6_enabled[i] && trigger_32_tdata1_q[i].mc6_type.execute) begin
           if (!trigger_32_tdata1_q[i].mc6_type.select)
             matched[i] = CVA6Cfg.SdtrigMcontrol6ExecAddr && std_match(
-                tdata2_q[i],
-                CVA6Cfg.XLEN'(exec_pc_i[n]),
-                trigger_32_tdata1_q[i].mc6_type.match,
-                napot_mask[i]
+              tdata2_q[i],
+              CVA6Cfg.XLEN'(exec_pc_i[n]),
+              trigger_32_tdata1_q[i].mc6_type.match,
+              napot_mask[i]
             );
           else
             // a compressed instruction is a 16-bit access
             matched[i] = CVA6Cfg.SdtrigMcontrol6ExecData && exec_instr_valid_i[n] && data_match(
-                tdata2_q[i],
-                CVA6Cfg.XLEN'(exec_instr_i[n]),
-                trigger_32_tdata1_q[i].mc6_type.match,
-                (exec_instr_i[n][1:0] != 2'b11) ? 3'd1 : 3'd2,
-                napot_mask[i]
+              tdata2_q[i],
+              CVA6Cfg.XLEN'(exec_instr_i[n]),
+              trigger_32_tdata1_q[i].mc6_type.match,
+              (exec_instr_i[n][1:0] != 2'b11) ? 3'd1 : 3'd2,
+              napot_mask[i]
             );
         end
       end
@@ -436,15 +436,19 @@ CVA6Cfg.NrCommitPorts
           if ((CVA6Cfg.SdtrigMcontrol6LoadAddr && trigger_32_tdata1_q[i].mc6_type.load && lsu_is_load_i) ||
               (CVA6Cfg.SdtrigMcontrol6Store && trigger_32_tdata1_q[i].mc6_type.store && lsu_is_store_i))
             matched[i] = std_match(
-                tdata2_q[i],
-                CVA6Cfg.XLEN'(lsu_vaddr_i),
-                trigger_32_tdata1_q[i].mc6_type.match,
-                napot_mask[i]
+              tdata2_q[i],
+              CVA6Cfg.XLEN'(lsu_vaddr_i),
+              trigger_32_tdata1_q[i].mc6_type.match,
+              napot_mask[i]
             );
         end else begin
           if (CVA6Cfg.SdtrigMcontrol6Store && trigger_32_tdata1_q[i].mc6_type.store && lsu_is_store_i)
             matched[i] = data_match(
-                tdata2_q[i], lsu_data_i, trigger_32_tdata1_q[i].mc6_type.match, lsu_size_i, napot_mask[i]
+              tdata2_q[i],
+              lsu_data_i,
+              trigger_32_tdata1_q[i].mc6_type.match,
+              lsu_size_i,
+              napot_mask[i]
             );
         end
       end
@@ -453,9 +457,8 @@ CVA6Cfg.NrCommitPorts
   end
 
   // Load data (select=1): the break is taken after the load
-  function automatic exception_t load_data_match(input logic valid,
-                                                 input logic [CVA6Cfg.XLEN-1:0] data,
-                                                 input logic [2:0] size);
+  function automatic exception_t load_data_match(
+      input logic valid, input logic [CVA6Cfg.XLEN-1:0] data, input logic [2:0] size);
     logic [NrTriggers-1:0] matched;
     for (int i = 0; i < NrTriggers; i++) begin
       matched[i] = CVA6Cfg.SdtrigMcontrol6LoadData && valid && mc6_enabled[i] &&
@@ -532,11 +535,11 @@ CVA6Cfg.NrCommitPorts
         // icount
         if (CVA6Cfg.SdtrigIcount && trigger_type_q[i] == 4'd3) begin
           ic_enabled = scontext_match[i] && mode_match(
-              trigger_32_tdata1_q[i].icount_type.m,
-              trigger_32_tdata1_q[i].icount_type.s,
-              trigger_32_tdata1_q[i].icount_type.u,
-              trigger_32_tdata1_q[i].icount_type.vs,
-              trigger_32_tdata1_q[i].icount_type.vu
+            trigger_32_tdata1_q[i].icount_type.m,
+            trigger_32_tdata1_q[i].icount_type.s,
+            trigger_32_tdata1_q[i].icount_type.u,
+            trigger_32_tdata1_q[i].icount_type.vs,
+            trigger_32_tdata1_q[i].icount_type.vu
           ) && (trigger_32_tdata1_q[i].icount_type.action != '0 || native_allowed);
           // A match in a mode where the trigger is enabled decrements count.
           // pending becomes set when count goes to 0. A write of count=0 does not set it.
@@ -575,17 +578,18 @@ CVA6Cfg.NrCommitPorts
           e_is_itrigger = trigger_type_q[i] == 4'd4;
           // etrigger and itrigger share the layout of the mode and action fields
           e_enabled = scontext_match[i] && mode_match(
-              trigger_32_tdata1_q[i].etrigger_type.m,
-              trigger_32_tdata1_q[i].etrigger_type.s,
-              trigger_32_tdata1_q[i].etrigger_type.u,
-              trigger_32_tdata1_q[i].etrigger_type.vs,
-              trigger_32_tdata1_q[i].etrigger_type.vu
+            trigger_32_tdata1_q[i].etrigger_type.m,
+            trigger_32_tdata1_q[i].etrigger_type.s,
+            trigger_32_tdata1_q[i].etrigger_type.u,
+            trigger_32_tdata1_q[i].etrigger_type.vs,
+            trigger_32_tdata1_q[i].etrigger_type.vu
           );
           e_dbg = trigger_32_tdata1_q[i].etrigger_type.action == 6'd1;
           // The trap matches in the mode it is taken from: an exception for an
           // etrigger, an interrupt for an itrigger
-          if (trap_taken && (ex_i.cause[CVA6Cfg.XLEN-1] == e_is_itrigger) &&
-              cause_selected(tdata2_q[i], ex_i.cause) && e_enabled) begin
+          if (trap_taken && (ex_i.cause[CVA6Cfg.XLEN-1] == e_is_itrigger) && cause_selected(
+                  tdata2_q[i], ex_i.cause
+              ) && e_enabled) begin
             e_matched_d[i] = 1'b1;
           end
           // The trigger fires just before the first instruction of the trap handler
@@ -877,8 +881,9 @@ CVA6Cfg.NrCommitPorts
 
   //pragma translate_off
 `ifndef VERILATOR
-  initial assert (CVA6Cfg.SdtrigNrTriggers <= $bits(exception_t'(0).sdtrig_hit))
-  else $fatal(1, "[trigger_module] exception_t.sdtrig_hit is narrower than SdtrigNrTriggers");
+  initial
+    assert (CVA6Cfg.SdtrigNrTriggers <= $bits(ex_i.sdtrig_hit))
+    else $fatal(1, "[trigger_module] exception_t.sdtrig_hit is narrower than SdtrigNrTriggers");
 `endif
   //pragma translate_on
 

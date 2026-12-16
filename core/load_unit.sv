@@ -257,10 +257,10 @@ module load_unit
   // directly forward exception fields (valid bit is set below)
   always_comb begin : ex_o_select
     ex_o.cause = ex_i.cause;
-    ex_o.tval  = ex_i.tval;
+    ex_o.tval = ex_i.tval;
     ex_o.tval2 = '0;
     ex_o.tinst = '0;
-    ex_o.gva   = 1'b0;
+    ex_o.gva = 1'b0;
     // A load address trigger match comes from the MMU as a pre-translation exception
     ex_o.timing = 1'b0;
     ex_o.sdtrig_hit = ex_i.sdtrig_hit;

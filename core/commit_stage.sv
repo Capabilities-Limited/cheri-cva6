@@ -104,7 +104,9 @@ module commit_stage
     output logic hfence_gvma_o,
     // Trigger module
     input logic sdtrig_commit_icount_valid_i,
-    input logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(CVA6Cfg.NrCommitPorts) : 1)-1:0] sdtrig_commit_icount_nr_instr_i,
+    input logic [(CVA6Cfg.NrCommitPorts > 1 ? $clog2(
+CVA6Cfg.NrCommitPorts
+) : 1)-1:0] sdtrig_commit_icount_nr_instr_i,
     input logic [CVA6Cfg.XLEN-1:0] sdtrig_commit_action_i,
     input logic sdtrig_commit_std_exception_valid_i,
     // Load data trigger match on the value an AMO or lr returns - TRIGGER MODULE

@@ -60,21 +60,21 @@ module scoreboard #(
 
     // instruction to issue logic, if issue_instr_valid and issue_ready is asserted, advance the issue pointer
     // Entry about the instruction to issue - ISSUE_READ_OPERANDS
-    output scoreboard_entry_t [CVA6Cfg.NrIssuePorts-1:0]       issue_instr_o,
+    output scoreboard_entry_t [CVA6Cfg.NrIssuePorts-1:0] issue_instr_o,
     // Instruction to issue - ISSUE_READ_OPERANDS
-    output logic              [CVA6Cfg.NrIssuePorts-1:0][31:0] orig_instr_o,
+    output logic [CVA6Cfg.NrIssuePorts-1:0][31:0] orig_instr_o,
     // Is there an instruction to issue - ISSUE_READ_OPERANDS
-    output logic              [CVA6Cfg.NrIssuePorts-1:0]       issue_instr_valid_o,
+    output logic [CVA6Cfg.NrIssuePorts-1:0] issue_instr_valid_o,
     // Issue stage acknowledge - ISSUE_READ_OPERANDS
-    input  logic              [CVA6Cfg.NrIssuePorts-1:0]       issue_ack_i,
+    input logic [CVA6Cfg.NrIssuePorts-1:0] issue_ack_i,
     // An exception has been detected in issue_read_operands - ISSUE_READ_OPERANDS
-    input  exception_t        [CVA6Cfg.NrIssuePorts-1:0]       issue_pcc_ex_i,
+    input exception_t [CVA6Cfg.NrIssuePorts-1:0] issue_pcc_ex_i,
     // The execute triggers whose breakpoint comes before a PCC fault - CSR_REGFILE
     input  logic              [(CVA6Cfg.SdtrigNrTriggers > 0 ? CVA6Cfg.SdtrigNrTriggers : 1)-1:0] sdtrig_exec_addr_prio_i,
     // The next instruction to be issued is also the next to be committed - ISSUE_READ_OPERANDS
-    output logic                                               backend_empty_o,
+    output logic backend_empty_o,
     // Forwarding - ISSUE_READ_OPERANDS
-    output forwarding_t                                        fwd_o,
+    output forwarding_t fwd_o,
 
     // Result from branch unit - EX_STAGE
     input bp_resolve_t resolved_branch_i,
