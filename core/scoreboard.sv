@@ -179,6 +179,9 @@ module scoreboard #(
         automatic scoreboard_entry_t new_sbe = decoded_instr_i[i];
         if (CVA6Cfg.CheriPresent && issue_pcc_ex_i[i].valid && !(CVA6Cfg.DebugEn && new_sbe.ex.valid && new_sbe.ex.cause == riscv::DEBUG_REQUEST)) begin
           new_sbe.ex = issue_pcc_ex_i[i];
+          // Don't expect writeback for instruction with early exception.
+          // This allows us to skip execution, improving side-channel robustness.
+          new_sbe.valid = 1'b1;
         end
         // the decoded instruction we put in there is valid (1st bit)
         // increase the issue counter and advance issue pointer
