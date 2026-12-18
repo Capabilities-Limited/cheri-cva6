@@ -909,4 +909,29 @@ package cva6_cheri_pkg;
     return res;
   endfunction
 
+  // RVY Sv39 PTE checks. Without YRGE the PTE's yd field holds the Y bit.
+
+  // A tagged store to a page without YW (or without Y if YRGE=0)
+  function automatic logic pte_cap_store_fault(logic yrge, logic yw, logic yd);
+    return yrge ? !yw : !yd;
+  endfunction
+
+  // A tagged store to a page without YD (YRGE=1)
+  function automatic logic pte_cap_dirty_fault(logic yrge, logic yd);
+    return yrge && !yd;
+  endfunction
+
+  // A capability load from a page with YR whose YRG differs from mstatus.UYRG/SYRG (YRGE=1)
+  function automatic logic pte_cap_load_fault(logic yrge, logic yr, logic yrg, logic pte_u,
+                                              logic [1:0] cap_yrg);
+    logic xyrg;
+    xyrg = pte_u ? cap_yrg[CAP_YRG_USER_BIT] : cap_yrg[CAP_YRG_SUPERVISOR_BIT];
+    return yrge && yr && (yrg != xyrg);
+  endfunction
+
+  // Whether a capability loaded from the page keeps its tag
+  function automatic logic pte_cap_allow_tag(logic yrge, logic yr, logic yrg, logic yd);
+    return yrge ? (yr || yrg) : yd;
+  endfunction
+
 endpackage

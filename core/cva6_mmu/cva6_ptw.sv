@@ -51,7 +51,7 @@ module cva6_ptw
     input logic hlvx_inst_i,  // is a HLVX load/store instruction
 
     input logic lsu_is_store_i,  // this translation was triggered by a store
-    input logic lsu_is_cap_i,    // this translation was triggered by a cap store
+    input logic lsu_is_cap_i,    // this translation writes a tagged capability
 
     // PTW memory interface
     input  dcache_req_o_t req_port_i,
@@ -83,6 +83,11 @@ module cva6_ptw
     input logic                    vmxr_i,
     input logic [             1:0] cap_yrg_i,
     input logic                    cap_yrge_i,
+
+    // for the U/SUM check of the CHERI PTE checks
+    input riscv::priv_lvl_t ld_st_priv_lvl_i,
+    input logic sum_i,
+    input logic vs_sum_i,
 
     // Performance counters
     output logic shared_tlb_miss_o,
@@ -464,24 +469,12 @@ module cva6_ptw
                 end
               end
 
-              if (CVA6Cfg.CheriPresent && en_ld_st_translation_i && lsu_is_cap_i && !is_instr_ptw_q) begin
-                // These checks have to be duplicated here in case the PTW throws a non-CHERI error
-                // so that we can report "both" a CHERI and non-CHERI error occurred.
-                if (cap_yrge_i) begin
-                  if (!lsu_is_store_i && pte.yr &&
-                      (pte.yrg != cap_yrg_i[pte.u ?
-                          cva6_cheri_pkg::CAP_YRG_USER_BIT :
-                          cva6_cheri_pkg::CAP_YRG_SUPERVISOR_BIT])) begin
-                    cheri_pte_fail = 1'b1;
-                  end
-                  if (lsu_is_store_i && (!pte.yw || !pte.yd)) begin
-                    cheri_pte_fail = 1'b1;
-                  end
-                end else begin
-                  if (lsu_is_store_i && !pte.yd) begin
-                    cheri_pte_fail = 1'b1;
-                  end
-                end
+              // The cause of a failing walk: a tagged store to a page without YW (or Y) is a CHERI
+              // fault, unless U/SUM also fails. The MMU checks the rest on the DTLB hit.
+              if (CVA6Cfg.CheriPresent && en_ld_st_translation_i && !is_instr_ptw_q &&
+                  lsu_is_store_i && lsu_is_cap_i) begin
+                cheri_pte_fail = cva6_cheri_pkg::pte_cap_store_fault(cap_yrge_i, pte.yw, pte.yd) &&
+                    !riscv::pte_u_fault(ld_st_priv_lvl_i, ld_st_v_i ? vs_sum_i : sum_i, pte.u);
               end
               if (CVA6Cfg.RVH) begin
                 case (ptw_stage_q)
@@ -549,17 +542,18 @@ module cva6_ptw
                     shared_tlb_update_valid = 1'b1;
                 end else begin
                   state_d = PROPAGATE_ERROR;
-                  if (CVA6Cfg.CheriPresent) cheri_error_d = 1'b0;
+                  if (CVA6Cfg.CheriPresent) cheri_error_d = cheri_pte_fail;
                   if (CVA6Cfg.RVH) ptw_stage_d = ptw_stage_q;
                 end
               end
 
               if (CVA6Cfg.SvnapotEn && pte.n && !is_napot_64k) shared_tlb_update_valid = 1'b0;
 
-              // if there is a misaligned page, propagate error
+              // if there is a misaligned page, propagate error. It is checked before the
+              // permissions, so it is a standard page fault, never a CHERI one.
               if (|misaligned_page) begin
                 state_d = PROPAGATE_ERROR;
-                if (CVA6Cfg.CheriPresent) cheri_error_d = cheri_pte_fail;
+                if (CVA6Cfg.CheriPresent) cheri_error_d = 1'b0;
                 if (CVA6Cfg.RVH) ptw_stage_d = ptw_stage_q;
                 shared_tlb_update_valid = 1'b0;
               end
@@ -567,7 +561,7 @@ module cva6_ptw
               // check if 63:41 are all zeros
               if (CVA6Cfg.RVH) begin
                 if (((v_i && is_instr_ptw_q) || (ld_st_v_i && !is_instr_ptw_q)) && ptw_stage_q == S_STAGE && !((|pte.ppn[CVA6Cfg.PPNW-1:CVA6Cfg.GPPNW]) == 1'b0)) begin
-                  if (CVA6Cfg.CheriPresent) cheri_error_d = cheri_pte_fail;
+                  if (CVA6Cfg.CheriPresent) cheri_error_d = 1'b0;
                   state_d = PROPAGATE_ERROR;
                   ptw_stage_d = G_FINAL_STAGE;
                   shared_tlb_update_valid = 1'b0;
