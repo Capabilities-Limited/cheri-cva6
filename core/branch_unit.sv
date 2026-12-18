@@ -127,12 +127,14 @@ module branch_unit #(
           compare_pcc = cva6_cheri_pkg::set_cap_reg_int_mode(pcc, 0);
           compare_target_cap = cva6_cheri_pkg::set_cap_reg_int_mode(
               cva6_cheri_pkg::set_cap_reg_otype(operand_a_cap, target_pcc.otype), 0);
-          if (compare_target_cap != cva6_cheri_pkg::set_cap_reg_address(
+          if ((compare_target_cap != cva6_cheri_pkg::set_cap_reg_address(
                   compare_pcc,
                   compare_target_cap[CVA6Cfg.XLEN-1:0],
                   cva6_cheri_pkg::get_cap_reg_meta_data(
                       pcc)
-              )) begin
+              )) ||
+              // The comparison above is before the offset: also catch an untagged target
+              !target_pcc.tag) begin
             resolved_branch_o.is_pcc_change = 1'b1;
           end
           // If jumping into intmode, we must have been in capmode, so always mispredict
