@@ -521,16 +521,16 @@ module issue_read_operands
       issue_pcc_ex_o = '0;
       // Check PCC bounds every instruction
       for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-        automatic logic [CVA6Cfg.VLEN-1:0] next_pc_off;
-        automatic logic [CVA6Cfg.VLEN-1:0] next_pc_addr;
-        automatic logic next_pc_carry;
+        automatic cva6_cheri_pkg::addrw_t pc_xlen;
+        automatic cva6_cheri_pkg::addrwe_t next_pc_addr;
         automatic logic pc_below_base;
         automatic logic pc_above_top;
 
-        next_pc_off = {{CVA6Cfg.VLEN - 3{1'b0}}, issue_instr_i[i].is_compressed ? 3'h2 : 3'h4};
-        {next_pc_carry, next_pc_addr} = {1'b0, issue_instr_i[i].pc} + {1'b0, next_pc_off};
-        pc_below_base = cva6_cheri_pkg::addrw_t'(signed'(issue_instr_i[i].pc)) < pcc_base;
-        pc_above_top = {next_pc_carry, cva6_cheri_pkg::addrw_t'(signed'(next_pc_addr))} > pcc_top;
+        pc_xlen = cva6_cheri_pkg::addrw_t'(signed'(issue_instr_i[i].pc));
+        next_pc_addr = {1'b0, pc_xlen} +
+                       cva6_cheri_pkg::addrwe_t'(issue_instr_i[i].is_compressed ? 2 : 4);
+        pc_below_base = pc_xlen < pcc_base;
+        pc_above_top = next_pc_addr > pcc_top;
         if ((!pcc_bounds_root && (pc_below_base || pc_above_top)) ||
             !pcc[i].hperms.permit_execute ||
             ((pcc[i].otype != cva6_cheri_pkg::UNSEALED_CAP) && pcc[i].tag) ||
