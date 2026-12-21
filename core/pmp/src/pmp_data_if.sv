@@ -79,11 +79,12 @@ module pmp_data_if
 
     // if it didn't match any execute region throw an `Instruction Access Fault` (PMA)
     // or if PMP reject the access
-    // Per RISCV privilege spec, a page fault has higher priority than access
-    // fault, therefore do not change the exception type in case of double
-    // exception
+    // Per RISCV privilege spec, faults raised by address translation (page
+    // faults, guest page faults and access faults on the page walk) have
+    // higher priority than an access fault on the translated address,
+    // therefore do not change any exception raised by the MMU
     if (icache_areq_i.fetch_valid) begin
-      if (icache_areq_o.fetch_exception.cause != riscv::INSTR_PAGE_FAULT) begin
+      if (!icache_areq_i.fetch_exception.valid) begin
         if (!match_any_execute_region || !pmp_if_allow) begin
           icache_areq_o.fetch_exception.cause = riscv::INSTR_ACCESS_FAULT;
           icache_areq_o.fetch_exception.valid = 1'b1;
@@ -132,12 +133,18 @@ module pmp_data_if
       pmp_access_type = riscv::ACCESS_READ;
     end
 
-    // If translation is not enabled, check the paddr immediately against PMPs
-    // A misaligned exception has higher priority than an access fault, so don't
-    // overwrite it (RISC-V privilege spec, simultaneous trap cause priority).
+    // If translation is not enabled, check the paddr immediately against PMPs.
+    // Misaligned exceptions and the faults raised by address translation (page
+    // faults, guest page faults, access faults on the page walk and the CHERI
+    // store/AMO page fault) have higher priority than an access fault on the
+    // translated address, so don't overwrite them (RISC-V privilege spec,
+    // simultaneous trap cause priority). The CHERI load capability fault is
+    // the exception: it is raised on the data returned by the access, so an
+    // access fault on that access takes priority over it.
     if (lsu_valid_i && !data_allow_o &&
-        !(lsu_exception_i.valid &&
-          (lsu_exception_i.cause inside {riscv::LD_ADDR_MISALIGNED, riscv::ST_ADDR_MISALIGNED}))) begin
+        (!lsu_exception_i.valid ||
+         (CVA6Cfg.CheriPresent &&
+          lsu_exception_i.cause == cva6_cheri_pkg::CAP_LOAD_CAPABILITY_FAULT))) begin
       lsu_exception_o.valid = 1'b1;
 
       if (CVA6Cfg.TvalEn) begin
