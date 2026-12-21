@@ -414,6 +414,24 @@ module load_store_unit
   // PMP
   // ------------------
 
+  // The PMP checks the translated address, which comes one cycle after the request (from the
+  // MMU, or from the register above without an MMU). Delay the access type and the virtual
+  // address of the request by the same cycle, so that they describe the same access rather than
+  // the request being translated in that cycle.
+  logic [CVA6Cfg.VLEN-1:0] pmp_vaddr_q;
+  logic pmp_is_store_q, pmp_hlvx_inst_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (~rst_ni) begin
+      pmp_vaddr_q     <= '0;
+      pmp_is_store_q  <= 1'b0;
+      pmp_hlvx_inst_q <= 1'b0;
+    end else begin
+      pmp_vaddr_q     <= mmu_vaddr;
+      pmp_is_store_q  <= st_translation_req && !st_translation_req_is_actually_lr;
+      pmp_hlvx_inst_q <= mmu_hlvx_inst;
+    end
+  end
+
   pmp_data_if #(
       .CVA6Cfg      (CVA6Cfg),
       .icache_areq_t(icache_areq_t),
@@ -426,10 +444,10 @@ module load_store_unit
       .icache_fetch_vaddr_i(icache_areq_i.fetch_vaddr),
       .lsu_valid_i         (pmp_translation_valid),
       .lsu_paddr_i         (lsu_paddr),
-      .lsu_vaddr_i         (mmu_vaddr),
+      .lsu_vaddr_i         (pmp_vaddr_q),
       .lsu_exception_i     (mmu_exception),
-      .lsu_is_store_i      (st_translation_req && !st_translation_req_is_actually_lr),
-      .lsu_hlvx_inst_i     (mmu_hlvx_inst),
+      .lsu_is_store_i      (pmp_is_store_q),
+      .lsu_hlvx_inst_i     (pmp_hlvx_inst_q),
       .lsu_valid_o         (translation_valid),
       .lsu_paddr_o         (mmu_paddr),
       .lsu_exception_o     (pmp_exception),
