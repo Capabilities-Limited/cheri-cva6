@@ -3,6 +3,8 @@
    Copyright (c) 2023 Thales DIS SAS
 
    SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
+   Original Author : Munail Waqar - 10X Engineers
+   Contributors : Mounsaf YOUSFI - Thales DIS
 
 
 Trigger Module (Sdtrig Extension)
@@ -32,6 +34,83 @@ Modified CSRs (Debug action)
 * ``dpc``    : updated with the address of the instruction causing the debug request.
 * ``dcsr``   : some fields are updated like debug entry cause (``CAUSE``)
 
+Where triggers match
+~~~~~~~~~~~~~~~~~~~~
+An ``mcontrol6`` trigger is compared where the value it looks at is known:
+
+* execute address and execute data: in the decoder, on each issue port;
+* load address, store address and store data: on the request the LSU presents
+  to the MMU;
+* load data: on the load result, as it leaves the LSU output register, and on
+  the value an AMO or ``lr`` returns when it commits.
+
+A data match (``select`` = 1) on an access of N bits compares only the lower N
+bits of the value and of ``tdata2``: a byte load is compared as the byte
+loaded, not as the value sign-extended into its register, and a byte store as
+the byte stored. The mask match types keep ``tdata2`` whole, as its halves are
+the mask and the value. An execute data match on a compressed instruction is a
+16-bit access.
+
+A match does not change the state of the trigger module. It becomes an
+exception that travels with its instruction in the scoreboard, and names the
+triggers that matched (``exception_t.sdtrig_hit``). Only when the commit stage
+takes that exception are the ``hit`` bits set and the action taken. A match on
+an instruction that is flushed, for example on the wrong path of a branch, has
+no effect.
+
+The breakpoint of an execute address trigger comes before any exception of
+the fetch, the PCC fault included. The breakpoint of an execute data trigger
+comes after them: an instruction whose fetch faults has no instruction bits
+to compare, and a PCC fault replaces the breakpoint. A chain has the priority
+of its lowest trigger, so a chain with an execute data trigger gives way to a
+PCC fault. Both come before an illegal instruction exception. The PCC check is
+made at issue, so the trigger module tells the scoreboard which triggers have
+the priority of an execute address match (``exec_addr_prio_o``, from the
+trigger configuration).
+
+The breakpoint of a load/store address or store data trigger is raised before
+translation: the access never reaches memory, and it comes before misaligned,
+CHERI, page and access faults.
+
+Timing
+~~~~~~
+All ``mcontrol6`` matches fire before their instruction (``{hit1, hit0} = 1``,
+``mepc``/``dpc`` is the matching instruction), except the load data match. The
+value it compares is only known once the load has returned, so it fires just
+after the load (``{hit1, hit0} = 3``): the load writes its destination, then
+the commit stage takes the break on the next instruction, before that
+instruction executes, and ``mepc``/``dpc`` is that next instruction.
+
+A breakpoint exception from an execute trigger writes the instruction address
+to ``mtval``, and one from a load/store address or store data trigger writes
+the address accessed. A load data breakpoint writes ``mtval`` = 0, not the
+address accessed as the specification asks: the address is not kept with the
+load result that is compared.
+
+``icount``, ``etrigger`` and ``itrigger`` take their action on the next valid
+instruction the commit stage sees, with ``mtval`` = 0.
+
+Chains
+~~~~~~
+A chain fires only when all of its triggers match the same instruction at the
+same match point (for example execute address with execute data, or load
+address with store data on an AMO). A chain that mixes match points, such as
+execute address with load address, never fires. The last trigger cannot set
+``chain``, and a trigger with ``dmode`` = 0 cannot chain into one with
+``dmode`` = 1.
+
+When several groups fire on the same instruction and one of them has
+``action`` = 1, the hart enters Debug Mode and only the groups with
+``action`` = 1 report a hit.
+
+Native triggers
+~~~~~~~~~~~~~~~
+A trigger with ``action`` = 0 does not match in M-mode while ``mstatus.MIE`` = 0,
+or in S-mode while ``mstatus.SIE`` = 0 when breakpoint exceptions are delegated
+to S-mode. A breakpoint from a trigger with ``action`` = 0 is a breakpoint
+exception: ``dcsr.ebreak*`` only send ``ebreak`` instructions to Debug Mode.
+
+No trigger matches in Debug Mode.
 
 Icount
 ------
@@ -45,8 +124,8 @@ Prerequisites
 Trigger Match Logic
 ~~~~~~~~~~~~~~~~~~~
 - The ``count`` field in ``tdata1`` is initialized with the number of instructions to wait.
-- The counter decrements on every instruction commit (``commit_ack_i``).
-- Countdown continues only outside trap handlers (``!in_trap_handler``) to avoid miscounts during exceptions.
+- The counter decrements on every instruction commit.
+- Countdown continues only outside trap handlers to avoid miscounts during exceptions.
 
 - Matching occurs when:
   - ``count == 0``
@@ -76,12 +155,12 @@ Key Fields (in ``tdata1``)
 
 Action Taken on Match
 ~~~~~~~~~~~~~~~~~~~~~
-- Breakpoint (``action == 0``):
-  - Sets ``break_from_trigger_d = 1``, which results in:
+- Breakpoint (``fire_req_Icount.action == 0``):
+  - Sets ``fire_req_Icount.valid = 1``, which results in a trap request that, if taken, results in:
     - Trap entry
     - Updates to ``mstatus``, ``mepc``, ``mcause``
 
-- Debug Entry (``action == 1``):
+- Debug Entry (``fire_req_Icount.action == 1``):
   - Sets ``debug_from_trigger_d = 1``, resulting in:
     - Trap into debug mode
     - Updates ``dpc``, ``dcsr``
@@ -124,11 +203,11 @@ A match occurs if:
 2. Condition Match:
    - Based on operation type and mode:
      - Instruction Execute:
-       - Match against PC (`commit_instr_i.pc`) or instruction (`orig_instr_i`).
+       - Match against PC (`fetch_sdtrig_pc_i`) or instruction (`fetch_sdtrig_instr_i`).
      - Store Operation:
-       - Match against store data (`store_result_i`) or address (`vaddr_from_lsu_i`).
+       - Match against store data (`sdtrig_lsu_inputs_data_i`) or address (`sdtrig_lsu_inputs_vaddr_i`).
      - Load Operation:
-       - Match against load result (`commit_instr_i.result`) or load address (`vaddr_from_lsu_i`).
+       - Match against load result (`sdtrig_load_data_i`) or load address (`sdtrig_lsu_inputs_vaddr_i`).
 
 3. Selection Mode:
    - If ``select == 1`` → compare data/instruction value.
@@ -140,7 +219,16 @@ A match occurs if:
    - ``8`` → not equal (``!=``)
 
 5. Action (only one supported here):
+   - ``0`` → breakpoint exception generation
    - ``1`` → enter debug mode
+
+6. Trigger chains
+
+``Mcontrol6`` type trigger supports trigger chaining. A trigger chain is necessarily a located on a contiguous sequence of ``tselect`` indexes (e.g. first trigger on index 2, last trigger on index 4, index 3 is part of the chain too). First chain' trigger has ``chain == 1``, last has ``chain == 0``.
+
+Every trigger must match and the only action taken is last trigger's action.
+
+See `Chains`_: the triggers of a chain must all match at the same match point.
 
 On match:
 - The configured ``action`` is executed.
@@ -178,22 +266,10 @@ Pseudocode
                     If select == 1 → compare load result
             Use match field (==, NAPOT, !=) to evaluate
             If match:
+                If action == 0 → generate breakpoint exception
                 If action == 1 → enter debug mode
         In debug mode:
             Clear hit0, set hit1, reset trigger state
-
-Implementation Note: Debug Entry Timing
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Unlike other trigger types (`icount`, `etrigger`, `itrigger`) which assert debug entry directly at commit stage, the `mcontrol6` trigger initiates debug mode entry via a back-signal to the decode stage.
-This difference is necessary because the values used for matching in `mcontrol6` (``orig_instr_i``, ``vaddr_from_lsu_i``, ``store_result_i``) originate from earlier pipeline stages and may not correspond to the instruction currently at the commit point.
-To ensure that the correct program counter (``dpc``) is set — specifically, the PC of the instruction being watched or triggering the event — the implementation inserts a pseudo-instruction at the decode stage once a match is detected. This pseudo-instruction proceeds through the pipeline and commits in place of the original instruction.
-
-This approach guarantees:
-- The proper instruction is associated with debug entry.
-- ``dpc`` reflects the trigger-causing instruction's PC.
-
-This mechanism is only used for `mcontrol6` where precise coordination with the load/store or fetch context is required. Other trigger types do not require this level of staging and use commit-time debug entry.
-
 
 Etrigger
 --------
@@ -237,11 +313,11 @@ Key Fields
 Action Taken on Match
 ~~~~~~~~~~~~~~~~~~~~~
 - Breakpoint (``action == 0``):
-  - Raises exception via ``break_from_trigger_d = 1``
+  - Raises exception
   - Updates ``mstatus``, ``mepc``, ``mcause``
 
 - Debug Entry (``action == 1``):
-  - Sets ``debug_from_trigger_d = 1``
+  - Requests debug mode entry
   - Updates ``dpc``, ``dcsr``
 
 Pseudocode
@@ -300,11 +376,11 @@ Key Fields
 Action Taken on Match
 ~~~~~~~~~~~~~~~~~~~~~
 - Breakpoint (``action == 0``):
-  - Raises exception via ``break_from_trigger_d = 1``
+  - Raises exception
   - Updates ``mstatus``, ``mepc``, ``mcause``
 
 - Debug Entry (``action == 1``):
-  - Sets ``debug_from_trigger_d = 1``
+  - Requests debug mode entry
   - Updates ``dpc``, ``dcsr``
 
 Pseudocode

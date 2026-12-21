@@ -49,6 +49,8 @@ module load_unit
     output logic [CVA6Cfg.REGLEN-1:0] result_o,
     // Load exception - ISSUE_STAGE
     output exception_t ex_o,
+    // Load access size, as extract_transfer_size encodes it - TRIGGER MODULE
+    output logic [2:0] size_o,
     // Request address translation - MMU
     output logic translation_req_o,
     // Request address translation for capability - TO_BE_COMPLETED
@@ -255,10 +257,13 @@ module load_unit
   // directly forward exception fields (valid bit is set below)
   always_comb begin : ex_o_select
     ex_o.cause = ex_i.cause;
-    ex_o.tval  = ex_i.tval;
+    ex_o.tval = ex_i.tval;
     ex_o.tval2 = '0;
     ex_o.tinst = '0;
-    ex_o.gva   = 1'b0;
+    ex_o.gva = 1'b0;
+    // A load address trigger match comes from the MMU as a pre-translation exception
+    ex_o.timing = 1'b0;
+    ex_o.sdtrig_hit = ex_i.sdtrig_hit;
     if (CVA6Cfg.RVH) begin
       ex_o.tval2 = ex_i.tval2;
       ex_o.tinst = ex_i.tinst;
@@ -275,6 +280,7 @@ module load_unit
       if (CVA6Cfg.CheriPresent) begin
         ex_o.tval2 = '0;
       end
+      ex_o.sdtrig_hit = '0;
     end
   end
 
@@ -590,6 +596,7 @@ module load_unit
   // realign as needed
   assign shifted_data_wide = req_port_i.data_rdata >> {ldbuf_addroff, 3'b000};
   assign shifted_data = shifted_data_wide[CVA6Cfg.XLEN-1:0];
+  assign size_o = extract_transfer_size(ldbuf_rdata.operation);
   if (CVA6Cfg.CheriPresent) begin : gen_cheri_load_data
     assign data = {req_port_i.data_ruser, req_port_i.data_rdata};
   end

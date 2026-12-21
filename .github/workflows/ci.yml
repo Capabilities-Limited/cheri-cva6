@@ -55,6 +55,34 @@ jobs:
           ci/setup.sh
 
 
+  # The trigger module unit tests (verif/tb/unit): a minute or so, with the
+  # Verilator that build-riscv-tests caches. The Sdtrig programs need a model
+  # with Sdtrig and run locally (verif/regress/sdtrig-tests.sh).
+  trigger-unit-tests:
+    name: trigger-unit-tests
+    runs-on: ubuntu-latest
+    needs:
+      build-riscv-tests
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Check out the FPU (fpnew_pkg)
+      run: git submodule update --init core/cvfpu
+
+    - name: Cache verilator
+      id: cache-verilator
+      uses: actions/cache@v5
+      env:
+          cache-name: cache-verilator
+      with:
+          path: tools/verilator/
+          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('verif/regress/install-verilator.sh') }}
+
+    - name: Run Tests
+      run: |
+          bash ci/install-prereq.sh
+          make -C verif/tb/unit VERILATOR=$(pwd)/tools/verilator/bin/verilator
+
   execute-riscv64-tests:
     name: execute-riscv64-tests
     runs-on: ubuntu-latest
