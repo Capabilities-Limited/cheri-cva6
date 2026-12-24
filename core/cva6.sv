@@ -928,6 +928,22 @@ module cva6
     $error("X-interface and accelerator port cannot be enabled at the same time.");
   end
 
+  // The fetch is speculative: it may read ahead of any instruction that traps, and cannot keep
+  // out of a non-idempotent region. Every execute region must be idempotent; with no execute
+  // region, everything is executable and no region may be non-idempotent.
+  if (CVA6Cfg.NonIdemPotenceEn) begin : gen_check_execute_idempotent
+    if (CVA6Cfg.NrExecuteRegionRules == 0) begin : gen_err_no_execute_regions
+      $error("Without execute regions, everything is executable: no region may be non-idempotent");
+    end
+    for (genvar k = 0; k < CVA6Cfg.NrExecuteRegionRules; k++) begin : gen_execute_region
+      if (config_pkg::is_region_overlapping_nonidempotent_regions(
+              CVA6Cfg, CVA6Cfg.ExecuteRegionAddrBase[k], CVA6Cfg.ExecuteRegionLength[k]
+          )) begin : gen_err_execute_nonidempotent
+        $error("An execute region overlaps a non-idempotent region");
+      end
+    end
+  end
+
   // ---------
   // Issue
   // ---------

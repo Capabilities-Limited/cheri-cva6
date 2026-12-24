@@ -655,6 +655,20 @@ module cva6_hpdcache_icache
     assert ((MemIdBase & CVA6Cfg.MEM_TID_WIDTH'((1 << HPDcacheCfg.u.memIdWidth) - 1)) == 0)
     else $fatal(1, "[l1 icache] MemIdBase shall be aligned to the I$ memory IDs");
   end
+
+  //  A non-idempotent region is never an execute region (checked in cva6.sv), and the access
+  //  check aborts the fetch: a fetch whose tag reaches the HPDcache never reads such a region
+  logic fetch_s1_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin : fetch_s1_ff
+    if (!rst_ni) fetch_s1_q <= 1'b0;
+    else
+      fetch_s1_q <= hpd_req_valid[0] && hpd_req_ready[0] &&
+          (hpd_req[0].op == hpdcache_pkg::HPDCACHE_REQ_LOAD);
+  end
+  ni_fetch_never_sent :
+  assert property (@(posedge clk_i) disable iff (!rst_ni)
+        !(CVA6Cfg.NonIdemPotenceEn && fetch_s1_q && !hpd_req_abort[0] && lookup_addr_ni))
+  else $error("[l1 icache] instruction fetch sent to a non-idempotent region");
   //  pragma translate_on
   //  }}}
 

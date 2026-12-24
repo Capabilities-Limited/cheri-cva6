@@ -525,6 +525,19 @@ package config_pkg;
     return |pass;
   endfunction : is_inside_nonidempotent_regions
 
+  // The region [base, base+len) overlaps a non-idempotent region
+  function automatic logic is_region_overlapping_nonidempotent_regions(
+      cva6_cfg_t Cfg, logic [63:0] base, logic [63:0] len);
+    automatic logic [NrMaxRules-1:0] pass;
+    pass = '0;
+    for (int unsigned k = 0; k < Cfg.NrNonIdempotentRules; k++) begin
+      pass[k] = (len != 0) && (Cfg.NonIdempotentLength[k] != 0) &&
+          (65'(base) < 65'(Cfg.NonIdempotentAddrBase[k]) + Cfg.NonIdempotentLength[k]) &&
+          (65'(Cfg.NonIdempotentAddrBase[k]) < 65'(base) + len);
+    end
+    return |pass;
+  endfunction : is_region_overlapping_nonidempotent_regions
+
   function automatic logic is_inside_execute_regions(cva6_cfg_t Cfg, logic [63:0] address);
     // if we don't specify any region we assume everything is accessible
     logic [NrMaxRules-1:0] pass;

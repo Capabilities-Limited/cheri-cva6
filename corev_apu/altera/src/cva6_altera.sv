@@ -101,9 +101,9 @@ input    wire          hps_ref_clk
 function automatic config_pkg::cva6_cfg_t build_fpga_config(config_pkg::cva6_user_cfg_t CVA6UserCfg);
   config_pkg::cva6_user_cfg_t cfg = CVA6UserCfg;
   cfg.RVZiCond = bit'(0);
-  cfg.NrNonIdempotentRules = unsigned'(1);
-  cfg.NonIdempotentAddrBase = 1024'({64'b0});
-  cfg.NonIdempotentLength = 1024'({ariane_soc::DRAMBase});
+  cfg.NrNonIdempotentRules = unsigned'(2);
+  cfg.NonIdempotentAddrBase = 1024'({64'h2_0000, 64'h1000});
+  cfg.NonIdempotentLength = 1024'({ariane_soc::DRAMBase - 64'h2_0000, 64'hF000});
   return build_config_pkg::build_config(cfg);
 endfunction
 
