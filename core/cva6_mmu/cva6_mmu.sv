@@ -54,7 +54,8 @@ module cva6_mmu
     input logic [CVA6Cfg.VLEN-1:0] lsu_vaddr_i,  // virtual address in
     input logic [31:0] lsu_tinst_i,  // transformed instruction in
     input logic lsu_is_store_i,  // the translation is requested by a store
-    input logic lsu_is_cap_i,  // the data has the capability tag set
+    input logic lsu_is_cap_i,  // the request writes a tagged capability (SY, SC.Y, AMOSWAP.Y)
+    input logic lsu_is_cap_load_i,  // the request reads a capability with C-permission (LY, LR.Y, AMOSWAP.Y)
     output logic csr_hs_ld_st_inst_o,  // hyp load store instruction
     // if we need to walk the page table we can't grant in the same cycle
     // Cycle 0
@@ -144,7 +145,11 @@ module cva6_mmu
 
   logic iaccess_err;  // insufficient privilege to access this instruction page
   logic i_g_st_access_err;  // insufficient privilege at g stage to access this instruction page
-  logic cheri_cap_err;  // insufficient privilege to access this data page
+  // CHERI PTE checks, in the priority of the Sail model (pte_permission_ok, update_pte): the
+  // checks for a tagged write and a tagged read both apply to AMOSWAP.Y.
+  logic cheri_st_err;  // tagged write to a page without YW (or Y if YRGE=0): above standard faults
+  logic cheri_st_yd_err;  // tagged write to a page without YD (YRGE=1): below standard faults
+  logic cheri_ld_err;  // tagged read from a page with YR and a stale YRG: lowest priority
   logic daccess_err;  // insufficient privilege to access this data page
   logic canonical_addr_check;  // canonical check on the virtual address for SV39
   logic d_g_st_access_err;  // insufficient privilege to access this data page
@@ -356,6 +361,9 @@ module cva6_mmu
       .satp_ppn_i,
       .vsatp_ppn_i,
       .hgatp_ppn_i,
+      .ld_st_priv_lvl_i,
+      .sum_i,
+      .vs_sum_i,
       .mxr_i,
       .vmxr_i,
 
@@ -528,6 +536,7 @@ module cva6_mmu
   logic lsu_req_n, lsu_req_q;
   logic lsu_is_store_n, lsu_is_store_q;
   logic lsu_is_cap_n, lsu_is_cap_q;
+  logic lsu_is_cap_load_n, lsu_is_cap_load_q;
   logic dtlb_hit_n, dtlb_hit_q;
   logic [CVA6Cfg.PtLevels-2:0] dtlb_is_page_n, dtlb_is_page_q;
   exception_t pre_mmu_ex_n, pre_mmu_ex_q;
@@ -549,7 +558,8 @@ module cva6_mmu
     dtlb_pte_n = dtlb_content;
     dtlb_hit_n = dtlb_lu_hit;
     lsu_is_store_n = lsu_is_store_i;
-    if (CVA6Cfg.CheriPresent) lsu_is_cap_n = lsu_is_cap_i;
+    lsu_is_cap_n = CVA6Cfg.CheriPresent ? lsu_is_cap_i : 1'b0;
+    lsu_is_cap_load_n = CVA6Cfg.CheriPresent ? lsu_is_cap_load_i : 1'b0;
     dtlb_is_page_n = dtlb_is_page;
     pre_mmu_ex_n = pre_mmu_ex_i;
 
@@ -563,26 +573,10 @@ module cva6_mmu
       };
 
     // Cheri pte checks
-    lsu_allow_tag_o = lsu_is_cap_q;
-    cheri_cap_err   = 1'b0;
-
-    if (CVA6Cfg.CheriPresent && en_ld_st_translation_i && dtlb_pte_q.v && lsu_is_cap_q) begin
-      if (cap_yrge_i) begin
-        if (!lsu_is_store_q && dtlb_pte_q.yr &&
-            (dtlb_pte_q.yrg != cap_yrg_i[dtlb_pte_q.u ?
-                cva6_cheri_pkg::CAP_YRG_USER_BIT :
-                cva6_cheri_pkg::CAP_YRG_SUPERVISOR_BIT])) begin
-          cheri_cap_err = 1'b1;
-        end
-        if (lsu_is_store_q && (!dtlb_pte_q.yw || !dtlb_pte_q.yd)) begin
-          cheri_cap_err = 1'b1;
-        end
-      end else begin
-        if (lsu_is_store_q && !dtlb_pte_q.yd) begin
-          cheri_cap_err = 1'b1;
-        end
-      end
-    end
+    lsu_allow_tag_o = 1'b1;
+    cheri_st_err = 1'b0;
+    cheri_st_yd_err = 1'b0;
+    cheri_ld_err = 1'b0;
 
     // mute misaligned and CHERI exceptions if there is no request otherwise they will throw accidental exceptions
     pre_mmu_ex_n.valid = pre_mmu_ex_i.valid & lsu_req_i;
@@ -594,8 +588,21 @@ module cva6_mmu
     // Check if the User flag is set, then we may only access it in supervisor mode
     // if SUM is enabled
     daccess_err = en_ld_st_translation_i &&
-              ((ld_st_priv_lvl_i == riscv::PRIV_LVL_S && (ld_st_v_i ? !vs_sum_i : !sum_i ) && dtlb_pte_q.u) || // SUM is not set and we are trying to access a user page in supervisor mode
-    (ld_st_priv_lvl_i == riscv::PRIV_LVL_U && !dtlb_pte_q.u));
+        riscv::pte_u_fault(ld_st_priv_lvl_i, ld_st_v_i ? vs_sum_i : sum_i, dtlb_pte_q.u);
+
+    // The cause chains below give these their priority
+    if (CVA6Cfg.CheriPresent && en_ld_st_translation_i && dtlb_pte_q.v) begin
+      if (lsu_is_cap_q) begin
+        // A U/SUM violation outranks a missing YW
+        cheri_st_err = !daccess_err &&
+            cva6_cheri_pkg::pte_cap_store_fault(cap_yrge_i, dtlb_pte_q.yw, dtlb_pte_q.yd);
+        cheri_st_yd_err = cva6_cheri_pkg::pte_cap_dirty_fault(cap_yrge_i, dtlb_pte_q.yd);
+      end
+      if (lsu_is_cap_load_q) begin
+        cheri_ld_err = cva6_cheri_pkg::pte_cap_load_fault(cap_yrge_i, dtlb_pte_q.yr, dtlb_pte_q.yrg,
+                                                          dtlb_pte_q.u, cap_yrg_i);
+      end
+    end
 
     if (CVA6Cfg.RVH) begin
       lsu_tinst_n = lsu_tinst_i;
@@ -633,13 +640,11 @@ module cva6_mmu
         lsu_paddr_o[PPNWMin:12] = lsu_vaddr_q[PPNWMin:12];
       end
 
-      if (CVA6Cfg.CheriPresent) begin  // Check if strip tag is needed on capability loads
-        lsu_allow_tag_o = lsu_is_cap_q &
-                          !cheri_cap_err &
-                          (cap_yrge_i ?
-                            (dtlb_pte_q.yr || dtlb_pte_q.yrg) :
-                            dtlb_pte_q.yd);
-      end else lsu_allow_tag_o = 1'b1;
+      // Check if strip tag is needed on capability loads
+      if (CVA6Cfg.CheriPresent && en_ld_st_translation_i) begin
+        lsu_allow_tag_o = cva6_cheri_pkg::pte_cap_allow_tag(cap_yrge_i, dtlb_pte_q.yr,
+                                                            dtlb_pte_q.yrg, dtlb_pte_q.yd);
+      end
       if (dtlb_is_page_n[0]) begin
         lsu_dtlb_ppn_o[PPNWMin-12:0] = lsu_vaddr_n[PPNWMin:12];
       end
@@ -666,7 +671,7 @@ module cva6_mmu
               lsu_exception_o.tinst = '0;
               lsu_exception_o.gva = ld_st_v_i;
             end
-          end else if ((en_ld_st_translation_i || !CVA6Cfg.RVH) && (!dtlb_pte_q.w || daccess_err || canonical_addr_check || !dtlb_pte_q.d)) begin
+          end else if ((en_ld_st_translation_i || !CVA6Cfg.RVH) && canonical_addr_check) begin
             lsu_exception_o.cause = riscv::STORE_PAGE_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (CVA6Cfg.RVH) begin
@@ -674,8 +679,33 @@ module cva6_mmu
               lsu_exception_o.tinst = lsu_tinst_q;
               lsu_exception_o.gva   = ld_st_v_i;
             end
-          end else if ((en_ld_st_translation_i || !CVA6Cfg.RVH) && (CVA6Cfg.CheriPresent && cheri_cap_err)) begin
-            lsu_exception_o.cause = (!dtlb_pte_q.w) ? riscv::STORE_PAGE_FAULT : cva6_cheri_pkg::CAP_STORE_AMO_PAGE_FAULT;
+          end else if (CVA6Cfg.CheriPresent && cheri_st_err) begin
+            lsu_exception_o.cause = cva6_cheri_pkg::CAP_STORE_AMO_PAGE_FAULT;
+            lsu_exception_o.valid = 1'b1;
+            if (CVA6Cfg.RVH) begin
+              lsu_exception_o.tval2 = '0;
+              lsu_exception_o.tinst = lsu_tinst_q;
+              lsu_exception_o.gva   = ld_st_v_i;
+            end
+          end else if ((en_ld_st_translation_i || !CVA6Cfg.RVH) && (!dtlb_pte_q.w || daccess_err || !dtlb_pte_q.d)) begin
+            lsu_exception_o.cause = riscv::STORE_PAGE_FAULT;
+            lsu_exception_o.valid = 1'b1;
+            if (CVA6Cfg.RVH) begin
+              lsu_exception_o.tval2 = '0;
+              lsu_exception_o.tinst = lsu_tinst_q;
+              lsu_exception_o.gva   = ld_st_v_i;
+            end
+          end else if (CVA6Cfg.CheriPresent && cheri_st_yd_err) begin
+            lsu_exception_o.cause = cva6_cheri_pkg::CAP_STORE_AMO_PAGE_FAULT;
+            lsu_exception_o.valid = 1'b1;
+            if (CVA6Cfg.RVH) begin
+              lsu_exception_o.tval2 = '0;
+              lsu_exception_o.tinst = lsu_tinst_q;
+              lsu_exception_o.gva   = ld_st_v_i;
+            end
+          end else if (CVA6Cfg.CheriPresent && cheri_ld_err) begin
+            // The tagged read of AMOSWAP.Y
+            lsu_exception_o.cause = cva6_cheri_pkg::CAP_LOAD_CAPABILITY_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (CVA6Cfg.RVH) begin
               lsu_exception_o.tval2 = '0;
@@ -694,7 +724,7 @@ module cva6_mmu
               lsu_exception_o.gva = ld_st_v_i;
             end
             // check for sufficient access privileges - throw a page fault if necessary
-          end else if (!allow_ld || daccess_err || canonical_addr_check) begin
+          end else if (canonical_addr_check) begin
             lsu_exception_o.cause = riscv::LOAD_PAGE_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (CVA6Cfg.RVH) begin
@@ -702,7 +732,15 @@ module cva6_mmu
               lsu_exception_o.tinst = lsu_tinst_q;
               lsu_exception_o.gva   = ld_st_v_i;
             end
-          end else if (CVA6Cfg.CheriPresent && cheri_cap_err) begin
+          end else if (!allow_ld || daccess_err) begin
+            lsu_exception_o.cause = riscv::LOAD_PAGE_FAULT;
+            lsu_exception_o.valid = 1'b1;
+            if (CVA6Cfg.RVH) begin
+              lsu_exception_o.tval2 = '0;
+              lsu_exception_o.tinst = lsu_tinst_q;
+              lsu_exception_o.gva   = ld_st_v_i;
+            end
+          end else if (CVA6Cfg.CheriPresent && cheri_ld_err) begin
             lsu_exception_o.cause = cva6_cheri_pkg::CAP_LOAD_CAPABILITY_FAULT;
             lsu_exception_o.valid = 1'b1;
             if (CVA6Cfg.RVH) begin
@@ -793,18 +831,19 @@ module cva6_mmu
   // ----------
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (~rst_ni) begin
-      lsu_vaddr_q     <= '0;
-      lsu_gpaddr_q    <= '0;
-      lsu_req_q       <= '0;
-      dtlb_pte_q      <= '0;
-      dtlb_gpte_q     <= '0;
-      dtlb_hit_q      <= '0;
-      lsu_is_store_q  <= '0;
-      dtlb_is_page_q  <= '0;
-      lsu_tinst_q     <= '0;
-      hs_ld_st_inst_q <= '0;
-      pre_mmu_ex_q    <= '0;
-      lsu_is_cap_q    <= '0;
+      lsu_vaddr_q       <= '0;
+      lsu_gpaddr_q      <= '0;
+      lsu_req_q         <= '0;
+      dtlb_pte_q        <= '0;
+      dtlb_gpte_q       <= '0;
+      dtlb_hit_q        <= '0;
+      lsu_is_store_q    <= '0;
+      dtlb_is_page_q    <= '0;
+      lsu_tinst_q       <= '0;
+      hs_ld_st_inst_q   <= '0;
+      pre_mmu_ex_q      <= '0;
+      lsu_is_cap_q      <= '0;
+      lsu_is_cap_load_q <= '0;
     end else begin
       lsu_vaddr_q    <= lsu_vaddr_n;
       lsu_req_q      <= lsu_req_n;
@@ -819,7 +858,10 @@ module cva6_mmu
         dtlb_gpte_q     <= dtlb_gpte_n;
         lsu_gpaddr_q    <= lsu_gpaddr_n;
       end
-      if (CVA6Cfg.CheriPresent) lsu_is_cap_q <= lsu_is_cap_n;
+      if (CVA6Cfg.CheriPresent) begin
+        lsu_is_cap_q      <= lsu_is_cap_n;
+        lsu_is_cap_load_q <= lsu_is_cap_load_n;
+      end
     end
   end
 endmodule

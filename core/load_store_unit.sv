@@ -220,6 +220,7 @@ module load_store_unit
   logic st_translation_req_is_actually_lr, cva6_st_translation_req_is_actually_lr;
   logic ld_translation_req_is_cap;
   logic st_translation_req_is_cap, cva6_st_translation_req_is_cap;
+  logic st_translation_req_is_cap_load, cva6_st_translation_req_is_cap_load;
   logic [CVA6Cfg.VLEN-1:0] ld_vaddr;
   logic [            31:0] ld_tinst;
   logic                    ld_hs_ld_st_inst;
@@ -230,7 +231,8 @@ module load_store_unit
   logic                    st_hlvx_inst;
   logic translation_req, cva6_translation_req, acc_translation_req;
   logic translation_valid, cva6_translation_valid;
-  logic cva6_translation_req_is_cap;
+  logic cva6_translation_req_is_cap;  // writes a tagged capability
+  logic cva6_translation_req_is_cap_load;  // reads a capability that may keep its tag
   logic [CVA6Cfg.VLEN-1:0] mmu_vaddr, cva6_mmu_vaddr, acc_mmu_vaddr;
   logic [CVA6Cfg.PLEN-1:0] mmu_paddr, cva6_mmu_paddr, acc_mmu_paddr, lsu_paddr;
   logic [CVA6Cfg.VLEN-1:0] tval_vaddr;
@@ -314,6 +316,7 @@ module load_store_unit
         .lsu_tinst_i(mmu_tinst),
         .lsu_is_store_i(st_translation_req && !st_translation_req_is_actually_lr),
         .lsu_is_cap_i(cva6_translation_req_is_cap),
+        .lsu_is_cap_load_i(cva6_translation_req_is_cap_load),
         .csr_hs_ld_st_inst_o(csr_hs_ld_st_inst_o),
         .lsu_dtlb_hit_o(dtlb_hit),  // send in the same cycle as the request
         .lsu_dtlb_ppn_o(dtlb_ppn),  // send in the same cycle as the request
@@ -407,6 +410,7 @@ module load_store_unit
     assign dtlb_miss_o                         = 1'b0;
     assign dtlb_ppn                            = lsu_paddr[CVA6Cfg.PLEN-1:12];
     assign dtlb_hit                            = 1'b1;
+    assign cva6_mmu_allow_tag                  = 1'b1;
 
   end
 
@@ -493,6 +497,7 @@ module load_store_unit
       st_translation_req_is_actually_lr = cva6_st_translation_req_is_actually_lr;
       if (CVA6Cfg.CheriPresent) begin
         st_translation_req_is_cap = cva6_st_translation_req_is_cap;
+        st_translation_req_is_cap_load = cva6_st_translation_req_is_cap_load;
       end
       translation_req                  = cva6_translation_req;
       mmu_vaddr                        = cva6_mmu_vaddr;
@@ -529,6 +534,7 @@ module load_store_unit
           st_translation_req_is_actually_lr = 1'b0;
           if (CVA6Cfg.CheriPresent) begin
             st_translation_req_is_cap = 1'b0;
+            st_translation_req_is_cap_load = 1'b0;
           end
           translation_req                  = acc_mmu_req_i.acc_mmu_req;
           mmu_vaddr                        = acc_mmu_req_i.acc_mmu_vaddr;
@@ -562,6 +568,7 @@ module load_store_unit
     assign st_translation_req   = cva6_st_translation_req;
     if (CVA6Cfg.CheriPresent) begin
       assign st_translation_req_is_cap = cva6_st_translation_req_is_cap;
+      assign st_translation_req_is_cap_load = cva6_st_translation_req_is_cap_load;
     end
     assign st_translation_req_is_actually_lr = cva6_st_translation_req_is_actually_lr;
     assign translation_req                   = cva6_translation_req;
@@ -612,6 +619,7 @@ module load_store_unit
       // MMU port
       .translation_req_o               (cva6_st_translation_req),
       .translation_req_is_cap_o        (cva6_st_translation_req_is_cap),
+      .translation_req_is_cap_load_o   (cva6_st_translation_req_is_cap_load),
       .translation_req_is_actually_lr_o(cva6_st_translation_req_is_actually_lr),
       .vaddr_o                         (st_vaddr),
       .rvfi_mem_paddr_o                (rvfi_mem_paddr_o),
@@ -619,6 +627,7 @@ module load_store_unit
       .hs_ld_st_inst_o                 (st_hs_ld_st_inst),
       .hlvx_inst_o                     (st_hlvx_inst),
       .paddr_i                         (cva6_mmu_paddr),
+      .allow_tag_mmu_i                 (cva6_mmu_allow_tag),
       .ex_i                            (cva6_mmu_exception),
       .dtlb_hit_i                      (cva6_dtlb_hit),
       // Load Unit
@@ -707,15 +716,16 @@ module load_store_unit
   // determine whether this is a load or store
   always_comb begin : which_op
 
-    ld_valid_i                  = 1'b0;
-    st_valid_i                  = 1'b0;
+    ld_valid_i                       = 1'b0;
+    st_valid_i                       = 1'b0;
 
-    cva6_translation_req        = 1'b0;
-    cva6_translation_req_is_cap = 1'b0;
-    cva6_mmu_vaddr              = {CVA6Cfg.VLEN{1'b0}};
-    mmu_tinst                   = {32{1'b0}};
-    mmu_hs_ld_st_inst           = 1'b0;
-    mmu_hlvx_inst               = 1'b0;
+    cva6_translation_req             = 1'b0;
+    cva6_translation_req_is_cap      = 1'b0;
+    cva6_translation_req_is_cap_load = 1'b0;
+    cva6_mmu_vaddr                   = {CVA6Cfg.VLEN{1'b0}};
+    mmu_tinst                        = {32{1'b0}};
+    mmu_hs_ld_st_inst                = 1'b0;
+    mmu_hlvx_inst                    = 1'b0;
 
     // check the operation to activate the right functional unit accordingly
     unique case (lsu_ctrl.fu)
@@ -724,7 +734,7 @@ module load_store_unit
         ld_valid_i           = lsu_ctrl.valid;
         cva6_translation_req = ld_translation_req;
         if (CVA6Cfg.CheriPresent) begin
-          cva6_translation_req_is_cap = ld_translation_req_is_cap;
+          cva6_translation_req_is_cap_load = ld_translation_req_is_cap;
         end
         cva6_mmu_vaddr = ld_vaddr;
         if (CVA6Cfg.RVH) begin
@@ -739,6 +749,7 @@ module load_store_unit
         cva6_translation_req = st_translation_req;
         if (CVA6Cfg.CheriPresent) begin
           cva6_translation_req_is_cap = st_translation_req_is_cap;
+          cva6_translation_req_is_cap_load = st_translation_req_is_cap_load;
         end
         cva6_mmu_vaddr = st_vaddr;
         if (CVA6Cfg.RVH) begin

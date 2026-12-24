@@ -60,8 +60,10 @@ module store_unit
     output exception_t ex_o,
     // Address translation request - TO_BE_COMPLETED
     output logic translation_req_o,
-    // Addredd translation request is tagged data - TO_BE_COMPLETED
+    // Address translation request writes a tagged capability (SY, SC.Y, AMOSWAP.Y) - MMU
     output logic translation_req_is_cap_o,
+    // Address translation request reads a capability with C-permission (LR.Y, AMOSWAP.Y) - MMU
+    output logic translation_req_is_cap_load_o,
     // Translation req is actually for an lr - TO_BE_COMPLETED
     output logic translation_req_is_actually_lr_o,
     // Virtual address - TO_BE_COMPLETED
@@ -76,6 +78,8 @@ module store_unit
     output logic hlvx_inst_o,
     // Physical address - TO_BE_COMPLETED
     input logic [CVA6Cfg.PLEN-1:0] paddr_i,
+    // The page allows loading tags (with the translation of paddr_i) - MMU
+    input logic allow_tag_mmu_i,
     // Exception raised before store - TO_BE_COMPLETED
     input exception_t ex_i,
     // Data TLB hit - lsu
@@ -169,10 +173,15 @@ module store_unit
   logic instr_is_cap;
   logic cap_translation_req;
   logic cap_translation_req_q, cap_translation_req_d;
+  logic cap_load_translation_req;
+  logic cap_load_translation_req_q, cap_load_translation_req_d;
   assign instr_is_amo = is_amo(lsu_ctrl_i.operation);
   assign instr_is_cap = (CVA6Cfg.CheriPresent) ? is_cap(lsu_ctrl_i.operation) : 1'b0;
-  // check if we are storing a valid cap
-  assign cap_translation_req = (lsu_ctrl_i.operation inside {SY, AMO_SCY, AMO_LRY, AMO_SWAPY} && lsu_ctrl_i.data[CVA6Cfg.REGLEN-1] && CVA6Cfg.CheriPresent) ? 1'b1 : 1'b0;
+  // check if we are storing a valid cap (a tagged write for the PTE checks)
+  assign cap_translation_req = (lsu_ctrl_i.operation inside {SY, AMO_SCY, AMO_SWAPY} && lsu_ctrl_i.data[CVA6Cfg.REGLEN-1] && CVA6Cfg.CheriPresent) ? 1'b1 : 1'b0;
+  // check if we are loading a cap that may keep its tag (a tagged read for the PTE checks)
+  assign cap_load_translation_req = CVA6Cfg.CheriPresent &&
+      (lsu_ctrl_i.operation inside {AMO_LRY, AMO_SWAPY}) && lsu_ctrl_i.cap_load_filter.allow_tag;
   // keep the data and the byte enable for the second cycle (after address translation)
   logic [CVA6Cfg.CLEN-1:0] st_data_n, st_data_q;
   logic [CVA6Cfg.CheriCapTagWidth-1:0] st_cap_tag_n, st_cap_tag_q;
@@ -201,23 +210,30 @@ module store_unit
     pop_st_o                         = 1'b0;
     ex_o                             = ex_i;
     cap_translation_req_d            = cap_translation_req_q;
-    if (amo_op_q == AMO_LR) begin
-      st_is_actually_lr_o = 1'b1;
-      translation_req_is_actually_lr_o = 1'b1;
-    end
+    cap_load_translation_req_d       = cap_load_translation_req_q;
+    // The result (valid_o) is for the request of the previous cycle
+    if (amo_op_q == AMO_LR) st_is_actually_lr_o = 1'b1;
+    // A translation request is for lsu_ctrl_i, which is only popped once it is translated
+    if (amo_op_d == AMO_LR) translation_req_is_actually_lr_o = 1'b1;
     trans_id_n = lsu_ctrl_i.trans_id;
     state_d    = state_q;
 
     case (state_q)
       // we got a valid store
       IDLE: begin
-        if (CVA6Cfg.CheriPresent) cap_translation_req_d = 1'b0;
+        if (CVA6Cfg.CheriPresent) begin
+          cap_translation_req_d = 1'b0;
+          cap_load_translation_req_d = 1'b0;
+        end
         if (valid_i) begin
           state_d = VALID_STORE;
           translation_req_o = 1'b1;
 
           pop_st_o = 1'b1;
-          if (CVA6Cfg.CheriPresent) cap_translation_req_d = cap_translation_req;
+          if (CVA6Cfg.CheriPresent) begin
+            cap_translation_req_d = cap_translation_req;
+            cap_load_translation_req_d = cap_load_translation_req;
+          end
           // check if translation was valid and we have space in the store buffer
           // otherwise simply stall
           if (CVA6Cfg.MmuPresent && !dtlb_hit_i) begin
@@ -241,7 +257,10 @@ module store_unit
 
         // we have another request and its not an AMO (the AMO buffer only has depth 1)
         if ((valid_i && (CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo) && !instr_is_amo) || (valid_i && !(CVA6Cfg.RVZalrsc || CVA6Cfg.RVZaamo))) begin
-          if (CVA6Cfg.CheriPresent) cap_translation_req_d = cap_translation_req;
+          if (CVA6Cfg.CheriPresent) begin
+            cap_translation_req_d = cap_translation_req;
+            cap_load_translation_req_d = cap_load_translation_req;
+          end
           translation_req_o = 1'b1;
           state_d = VALID_STORE;
           pop_st_o = 1'b1;
@@ -297,7 +316,12 @@ module store_unit
       valid_o  = 1'b1;
     end
 
-    if (CVA6Cfg.CheriPresent) translation_req_is_cap_o = cap_translation_req_d;
+    translation_req_is_cap_o = 1'b0;
+    translation_req_is_cap_load_o = 1'b0;
+    if (CVA6Cfg.CheriPresent) begin
+      translation_req_is_cap_o = cap_translation_req_d;
+      translation_req_is_cap_load_o = cap_load_translation_req_d;
+    end
 
     if (flush_i) state_d = IDLE;
   end
@@ -367,6 +391,13 @@ module store_unit
   end
 
   logic store_buffer_valid, amo_buffer_valid;
+  // The AMO is pushed in the cycle its translation completes: strip the tag of a loaded
+  // capability if the page does not allow loading tags.
+  cva6_cheri_pkg::cap_load_filter_t amo_cap_filter;
+  always_comb begin
+    amo_cap_filter = st_cap_filter_q;
+    if (CVA6Cfg.CheriPresent && !allow_tag_mmu_i) amo_cap_filter.allow_tag = 1'b0;
+  end
   logic store_buffer_ready, amo_buffer_ready;
 
   // multiplex between store unit and amo buffer
@@ -426,7 +457,7 @@ module store_unit
         .amo_op_i          (amo_op_q),
         .data_i            (st_data_q),
         .cap_tag_i         (st_cap_tag_q),
-        .cap_filter_i      (st_cap_filter_q),
+        .cap_filter_i      (amo_cap_filter),
         .data_size_i       (st_data_size_q),
         .amo_req_o         (amo_req_o),
         .amo_cap_filter_o  (amo_cap_filter_o),
@@ -455,6 +486,7 @@ module store_unit
         st_cap_tag_q <= '0;
         st_cap_filter_q <= '0;
         cap_translation_req_q <= '0;
+        cap_load_translation_req_q <= '0;
       end
     end else begin
       state_q        <= state_d;
@@ -468,6 +500,7 @@ module store_unit
         st_cap_tag_q <= st_cap_tag_n;
         st_cap_filter_q <= st_cap_filter_n;
         cap_translation_req_q <= cap_translation_req_d;
+        cap_load_translation_req_q <= cap_load_translation_req_d;
       end
     end
   end

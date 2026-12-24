@@ -957,6 +957,12 @@ package riscv;
 
   // This functions converts S-mode CSR addresses into VS-mode CSR addresses
   // when V=1 (i.e., running in VS-mode).
+  // A data access to a page with the wrong U bit: a user page from S-mode without SUM, or a
+  // supervisor page from U-mode
+  function automatic logic pte_u_fault(priv_lvl_t priv_lvl, logic sum, logic pte_u);
+    return (priv_lvl == PRIV_LVL_S && !sum && pte_u) || (priv_lvl == PRIV_LVL_U && !pte_u);
+  endfunction
+
   function automatic csr_t convert_vs_access_csr(csr_t csr_addr, logic v);
     csr_t ret;
     ret = csr_addr;
