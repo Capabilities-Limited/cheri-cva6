@@ -271,6 +271,14 @@ module issue_read_operands
   logic is_alu_bypass;
   logic [1:0] use_alu2;
 
+  // Instruction has exception; gate effects of execution for
+  // transient execution robustness.
+  logic [CVA6Cfg.NrIssuePorts-1:0] issue_ex;
+  for (genvar i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin : gen_issue_ex
+    assign issue_ex[i] = issue_instr_i[i].ex.valid ||
+                            (CVA6Cfg.CheriPresent && issue_pcc_ex_o[i].valid);
+  end
+
   // CVXIF Signals
   logic cvxif_req_allowed;
   logic x_transaction_rejected, x_transaction_rejected_n;
@@ -316,7 +324,7 @@ module issue_read_operands
   // TODO check only for 1st instruction ??
   // Allow a cvxif transaction if we WaW condition are ok.
   assign cvxif_req_allowed = CVA6Cfg.CvxifEn && (issue_instr_i[0].fu == CVXIF);
-  assign cvxif_instruction_valid = !issue_instr_i[0].ex.valid && issue_instr_valid_i[0] && cvxif_req_allowed;
+  assign cvxif_instruction_valid = !issue_ex[0] && issue_instr_valid_i[0] && cvxif_req_allowed;
   assign x_transaction_accepted_o = x_issue_valid_o && x_issue_ready_i && x_issue_resp_i.accept;
   assign x_transaction_rejected = x_issue_valid_o && x_issue_ready_i && ~x_issue_resp_i.accept;
   assign x_issue_writeback_o = x_issue_resp_i.writeback;
@@ -919,7 +927,7 @@ module issue_read_operands
     branch_valid_n = '0;
     clu_valid_n    = '0;
     for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-      if (!issue_instr_i[i].ex.valid && issue_instr_valid_i[i] && issue_ack_o[i]) begin
+      if (!issue_ex[i] && issue_instr_valid_i[i] && issue_ack_o[i]) begin
         case (issue_instr_i[i].fu)
           ALU: begin
             if (CVA6Cfg.SuperscalarEn && use_alu2[i]) begin
@@ -1008,7 +1016,7 @@ module issue_read_operands
       cvxif_valid_n = '0;
       cvxif_off_instr_n = 32'b0;
       for (int unsigned i = 0; i < CVA6Cfg.NrIssuePorts; i++) begin
-        if (!issue_instr_i[i].ex.valid && issue_instr_valid_i[i] && issue_ack_o[i]) begin
+        if (!issue_ex[i] && issue_instr_valid_i[i] && issue_ack_o[i]) begin
           case (issue_instr_i[i].fu)
             CVXIF: begin
               cvxif_valid_n[i]  = 1'b1;
@@ -1053,7 +1061,7 @@ module issue_read_operands
     issue_ack_o = issue_ack;
     // Do not acknowledge the issued instruction if transaction is not completed.
     if (CVA6Cfg.CvxifEn && issue_instr_i[0].fu == CVXIF && !(x_transaction_accepted_o || x_transaction_rejected)) begin
-      issue_ack_o[0] = issue_instr_i[0].ex.valid && issue_instr_valid_i[0];
+      issue_ack_o[0] = issue_ex[0] && issue_instr_valid_i[0];
     end
     if (CVA6Cfg.SuperscalarEn) begin
       if (!issue_ack_o[0]) begin
